@@ -1,0 +1,45 @@
+// Shared helpers for the example scripts.
+//
+// This file lives in scripts/libs/, which is two levels below the game directory; the Scripts
+// page only scans top-level *.mcs files, so files in libs/ are never listed as script modules.
+// Import it from a script (top-level import directive, relative to the scripts folder):
+//
+//     import "libs/common.mcs";
+//
+// Rules for library files:
+//   * no `script "..." { ... }` metadata block (that belongs to the main script);
+//   * no `param` declarations (params belong to the main script);
+//   * top-level functions/constants are inlined at the import position; imports are included only
+//     once per script, even when several libraries import the same helper;
+//   * circular imports and duplicate function names are reported as errors.
+//
+// `moveWithRetry` is used by Loot Collector; `sleepTicks` is used by String Duper Repair.
+// Desert Sand Collector has its own stationary mining/air-jump helpers and does not import this
+// library.
+
+// Sleeps for `n` ticks (the runtime's sleep(1) is one client tick).
+function sleepTicks(n) {
+    for (let i = 0; i < n; i++) sleep(1);
+}
+
+// Moves near `target` (within `standRange` blocks), retrying up to `attempts` times.
+function moveWithRetry(target, standRange, attempts, timeoutTicks) {
+    for (let i = 0; i < attempts; i++) {
+        if (player.moveTo(target, standRange, timeoutTicks)) return true;
+        sleep(5);
+    }
+    return false;
+}
+
+// Opens a container (block position or entity) with retries; returns the Container or null.
+function openWithRetry(target, attempts) {
+    for (let i = 0; i < attempts; i++) {
+        try {
+            return container.open(target, { timeoutTicks: 80 });
+        } catch (e) {
+            log.warn("open attempt " + (i + 1) + " failed: " + e);
+            sleep(5);
+        }
+    }
+    return null;
+}

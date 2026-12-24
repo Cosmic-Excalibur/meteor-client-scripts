@@ -1,0 +1,80 @@
+# NOTICE
+
+本文件说明 **Meteor Client Scripts**（仓库：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)，项目版本 `v0.1.0-alpha`）的归属、上游来源、修改内容与第三方组件信息。
+
+## 1. 项目与版权
+
+- **项目名称**：Meteor Client Scripts
+- **项目作者 / 维护者**：Astrageldon114（GitHub：[Cosmic-Excalibur](https://github.com/Cosmic-Excalibur)）
+- **许可证**：GNU General Public License v3.0（GPL-3.0）。完整许可证文本见仓库根目录 [LICENSE](LICENSE)。
+- **版权声明**：本项目新增的 MCScript 语言实现、脚本系统、宿主 API、界面扩展、文档与内置脚本，版权归 Astrageldon114 及相应贡献者所有，并按 GPL-3.0 发布；上游 Meteor Client 及其贡献者的版权归其各自权利人所有。
+
+本项目是在 **Meteor Client 0.5.4** 的基础上构建的修改版本，并非 Meteor Development 的官方发布，也未获得其背书。仓库包含修改后的完整 Meteor Client 源码，以满足 GPL-3.0 对对应源代码提供的要求。
+
+## 2. 上游项目
+
+### Meteor Client
+
+- **项目**：Meteor Client
+- **仓库**：<https://github.com/MeteorDevelopment/meteor-client>
+- **网站**：<https://meteorclient.com>
+- **许可**：GPL-3.0
+- **基础版本**：0.5.4（Minecraft 1.20.1 / Fabric）
+- **版权与作者**：Copyright (c) Meteor Development；Meteor Client 作者包括 MineGame159、squidoodly、seasnail 及其他贡献者。
+- **说明**：本项目保留了 Meteor Client 源码文件中的原始版权与许可证声明。仓库中的客户端主体、模块系统、设置/界面框架、事件总线、Baritone 集成、Mixin 配置、访问拓宽（access widener）、构建脚本与资源，均以上游 Meteor Client 0.5.4 为基础。
+
+上游 Meteor Client 自身包含或依赖的其他项目（例如 Baritone、Fabric API、Orbit、Starscript 等）的版权与许可，归其各自作者与项目所有；相关声明以对应项目的源码、发布包与仓库为准。
+
+## 3. 本项目的主要修改与新增
+
+本项目在 Meteor Client 0.5.4 源码基础上新增或扩展了以下内容（以仓库当前源码为准）：
+
+- **MCScript 语言实现**（`systems/scripts/lang/`）：词法分析、递归下降语法分析、AST/解释器、作用域与环境、内建函数、宿主值接口、运行时错误与取消机制、参数声明解析；纯 Java 实现，不依赖脚本引擎，不提供 Java 互操作。
+- **脚本管理与运行时**（`systems/scripts/`）：脚本发现/导入/启用/禁用/移除、脚本目录解析与首次启动内置脚本安装、`scripts.nbt` 持久化、脚本参数到 Meteor 设置的映射与校验、库导入展开与行号映射、独立脚本工作线程、暂停/恢复、脚本模块、Baritone 聊天控制。
+- **宿主 API**（`systems/scripts/api/`）：`world`、`player`、`inv`、`container`、`craft`、`modules`、`self`、`params`、`chat`、`log`、`cache`、`os`、`http`、`json`、`items` 及辅助值类型；种子生物群系/沙漠区域查询；批量挖掘、Air Jump、直走、拾取飞行等客户端 tick 任务；移动清理、脚本速度覆盖、潜行自动管理与服务器 TPS 采样。
+- **模块借用**（`systems/modules/ModuleBorrow.java` 及相关设置重定向）：在不改变其他模块真实激活状态与设置的前提下，允许脚本临时运行模块逻辑并覆盖设置。
+- **界面扩展**：`Scripts` 标签页与脚本管理页面、脚本模块设置页（`What does it do?` 与参数/Bind 等）、独立脚本详情页、多键 Bind 编辑控件（`KeyChord`、`WMultiKeybind`），以及 `Modules > Scripts` 分类；同时包含与脚本运行协同相关的宿主行为调整（例如 AutoEat 在脚本运行时的暂停协同、Freecam 的延迟伤害判定、设置窗口坐标编辑与标签页重载行为等）。
+- **内置脚本与库**（`scripts/`，并同步打包于 `src/main/resources/assets/meteor-client/scripts/`）：
+  - `desert_sand_collector.mcs`（Desert Sand Collector 3.0）
+  - `loot_collector.mcs`（Loot Collector 1.0）
+  - `string_duper_repair.mcs`（String Duper Repair 1.0）
+  - `demo_module_borrow.mcs`（Module Borrow Demo 1.0）
+  - `libs/common.mcs`（共享辅助库）
+  以上脚本与库由 Astrageldon114 编写，`author` 元数据均为 `Astrageldon114`，按 GPL-3.0 发布。
+- **文档与构建标识**：公开文档（`README.md`、`CHANGELOG.md`、`NOTICE.md`、`docs/`）；`build.gradle` 将可发布的 remap 产物命名为 `meteor-client-0.5.4-scripts.jar`（模组 ID 仍为 `meteor-client`，基础版本仍为 `0.5.4`）。
+
+对上游文件的修改保留了原始文件头与版权声明；新增文件同样以 GPL-3.0 发布。项目发布版本号（`v0.1.0-alpha`）独立于上游基础版本（`0.5.4`）。
+
+## 4. 第三方组件与运行环境
+
+本项目的构建与运行依赖若干第三方组件；它们各自遵循其项目许可证，本项目不改变这些许可证，也不对其作出额外担保。主要组件包括：
+
+| 组件 | 用途 | 说明 / 项目 |
+|---|---|---|
+| Minecraft | 游戏本体 | Mojang Studios / Microsoft；本项目不包含游戏本体，仅以模组形式运行 |
+| Fabric Loader / Fabric API / Yarn | 模组加载、API 与映射 | <https://fabricmc.net>；各自许可证以项目为准 |
+| Baritone | 寻路与移动 | 通过 Meteor Client 集成；<https://github.com/MeteorDevelopment/baritone> |
+| Gradle / Fabric Loom | 构建 | <https://gradle.org>、<https://fabricmc.net> |
+| MixinExtras、Orbit、Starscript、Discord IPC、Reflections、Netty | 上游 Meteor Client 使用的库 | 以各项目仓库与产物声明为准 |
+| Sodium、Lithium、Iris、Indium | 可选的兼容目标（`modCompileOnly`，不随本项目分发） | 以各项目仓库与许可证为准 |
+
+> 仓库的构建配置声明了上游 Meteor Client 的依赖集合；具体版本见 `gradle.properties` 与 `gradle/wrapper/gradle-wrapper.properties`。若项目在后续版本调整依赖或集成方式，以当次发布的源码与构建文件为准。
+
+## 5. GPL-3.0 与源代码提供
+
+- 本项目整体以 **GPL-3.0** 发布。你可以依据 GPL-3.0 的条款使用、研究、修改与再分发本项目；再分发时必须保留许可证与版权声明、提供对应源代码，并遵循其他 GPL-3.0 义务。
+- 本仓库包含修改后的完整 Meteor Client 源码、构建脚本、资源、内置脚本与文档，构成发布 jar 的对应源代码。
+- 完整许可证文本见 [LICENSE](LICENSE)。
+- 本文件不修改、不替代 GPL-3.0；若本文件与 [LICENSE](LICENSE) 存在不一致，以 GPL-3.0 文本为准。
+
+## 6. 免责声明
+
+本项目按“原样”提供，不附带任何明示或默示担保，包括但不限于适销性、特定用途适用性与非侵权担保。使用本项目（尤其是自动化脚本、模块借用、`os.exec`、文件读写与网络访问）可能违反部分服务器规则，或造成账号、存档、物品与数据损失；使用者应自行评估并承担全部风险。
+
+本项目与 Meteor Development、Mojang Studios、Microsoft、Fabric 或 Baritone 的维护者不存在隶属、合作或背书关系。所有商标与名称归其各自权利人所有。
+
+## 7. 联系与反馈
+
+- 仓库与问题反馈：<https://github.com/Cosmic-Excalibur/meteor-client-scripts>
+- 上游 Meteor Client：<https://github.com/MeteorDevelopment/meteor-client>
+- 如发现归属或声明遗漏，请通过仓库 Issues 联系维护者补充。

@@ -1,0 +1,447 @@
+# MCScript 脚本 API 参考
+
+> 适用版本：Meteor Client Scripts `v0.1.0-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；作者 Astrageldon114；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
+>
+> 本文档描述 MCScript 脚本可调用的宿主 API、参数与执行约定。语言语法、类型、控制流、内建函数与参数声明见 [USER_GUIDE.md](USER_GUIDE.md)；实现结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## 1. 执行模型与通用约定
+
+### 1.1 线程与客户端调用
+
+- 每个激活的脚本模块运行在独立 daemon 工作线程中（名称形如 `Meteor-Script-<scriptId>`）；脚本不直接访问 Minecraft 对象：`world`、`player`、`inv`、`container`、`craft`、`modules`、`chat` 等宿主调用会调度到客户端主线程执行，脚本线程等待结果。语言不提供 Java 互操作、反射、类或线程创建。
+- `sleep(ticks)` 按客户端 tick 等待（20 tick ≈ 1 秒）；`sleepMillis(ms)` 按毫秒等待；均可被停止/取消/死亡/断线立即唤醒。
+- 脚本模块只有**已进入世界**才能激活；主菜单激活不会启动，加入世界后开始。激活后立即执行，不等待 GUI 关闭。单人暂停时集成服务端同时暂停、世界不推进；恢复后脚本继续。
+- 聊天栏、物品栏、多人暂停菜单与 Meteor 界面打开时脚本继续运行；`container.open*`/`craft` 会替换当前界面。脚本结束（正常或出错）时自动关闭**本次脚本打开过的**容器/合成界面，不关闭玩家自己的界面；若当前开着非玩家容器界面，`inv.*`/2×2 合成会报 `A container screen is open...`，`container.open*`/`craft` 会先关闭它。
+
+### 1.2 暂停语义
+
+- 所有运行中脚本服从 Baritone 暂停状态：`#pause`（`#p`、`#paws`）或来自 AutoEat/AutoGap 的 `pause-baritone`、宏、Baritone `chatControl` 等其他来源的暂停都会生效；`#resume`（`#r`、`#unpause`、`#unpaws`）恢复。
+- 暂停期间：`sleep`、`sleepMillis`、宿主调用与客户端 tick 任务阻塞/冻结；`world.mine`、`world.mineBatch`、`moveTo`/`moveToXZ`、`airJumpTo`/`airJumpPickup` 的超时**不计暂停 tick**；客户端状态修改延后到恢复后执行。Baritone 路径随 Baritone 暂停；`walkTo` 与 Air Jump 任务暂停时停止水平运动并清除速度覆盖/空速，恢复后继续；移动结束/取消时清除速度覆盖。
+- 取消/停止清理不受暂停影响，会立即在客户端线程执行；`#stop`/`#cancel` 可随时停止被暂停的脚本。
+
+### 1.3 激活、结束、错误与取消
+
+- 脚本按顺序执行**顶层语句**（顶层函数不会自动调用；惯例是定义 `function main()` 并在脚本末尾调用 `main();`）；顶层执行完毕：模块自动取消激活；用 `chat.info(...)` 等报告结果。
+- 运行时错误、`fail(msg)`、未捕获异常：聊天栏显示 `[脚本标题] 错误消息 + 调用栈`，同时写入日志，模块自动取消激活；客户端不会崩溃。
+- `self.disable()`/`self.stop()`：安静停止（不显示错误），后续语句不执行，`finally` 仍会执行。
+- 死亡：客户端 tick 检测到玩家死亡后，以 `Player died.` 中止脚本并取消激活；断线/退出世界时所有脚本停止、借用模块全部解除、客户端 tick 任务清空。
+- 手动停用（再次左键模块、取消 Active、Scripts 页 Disable/Remove）：线程取消、等待唤醒，不显示错误。
+- 以上所有结束路径都会取消当前移动（Baritone 路径、`walkTo` 任务、速度覆盖、强制按键/移动输入、疾跑、水平速度、当前方块破坏），恢复 Baritone 的 `allowBreak`/`allowPlace`/`allowParkourPlace`，并解除本脚本借用的模块。
+
+### 1.4 位置、向量与值
+
+| 写法 | 含义 |
+|---|---|
+| `[x, y, z]` | 列表字面量；多数位置/向量参数会按目标类型转为 `PosValue`（方块坐标）或 `VecValue`（浮点坐标）；要求 `PosValue` 的接口（如 `container.open`）请用 `pos(...)`/`blockPos(...)` 构造 |
+| `pos(x, y, z)` / `blockPos(x, y, z)` | 构造 `PosValue` |
+| `vec(x, y, z)` / `vec3(x, y, z)` | 构造 `VecValue` |
+| `player.pos`、`entity.pos`、`drop.pos` / `player.blockPos`、`entity.blockPos`、`block.pos` | `VecValue` / `PosValue` |
+| `.x` / `.y` / `.z` | 坐标分量；`PosValue` 为整数，`VecValue` 为浮点 |
+
+- `PosValue` 还提供 `add(dx,dy,dz)`/`offset(...)`、`above(n?)`、`below(n?)`、`north(n?)`、`south(n?)`、`east(n?)`、`west(n?)`、`distanceTo(target)`；`VecValue` 提供 `add(...)`、`distanceTo(target)`、`length()`。
+- 方块交互（`world.block`、`useBlock`、`placeBlock`、`attack`、`mine` 等）接受 `PosValue` 或 `[x,y,z]`；实体交互接受 `EntityValue`。
+- `player.moveTo(pos)` 对 `PosValue` 以该方块为目标，对 `VecValue` 取其 `floor` 方块；`moveToXZ(x, z, ...)` 以 `(x+0.5, z+0.5)` 为水平中心。
+
+### 1.5 物品 ID 与可达距离
+
+- 物品、方块与实体 ID 使用带命名空间的字符串（如 `"minecraft:string"`、`"oak_planks"`）；省略命名空间时默认 `minecraft:`。
+- 交互基准距离为 **4.5 格**（眼到目标中心）：
+  - `player.inReach(target)` → ≤ 4.5；`player.inReach(target, margin)` → ≤ `4.5 + margin`。交互判定建议 `margin <= 0`；正 margin 只适合“接近中、准备移动”的启发式判断。
+  - `useBlock`、`useOn`、`placeBlock`、`attack`、`attackEntity`、`interactEntity`、`container.open*` 按基准距离检查；`world.mine`/`world.mineBatch` 的 `opts.reach` 默认 **4.5**，范围 `> 0` 且 `<= 6.0`（**6.0 为服务端对方块破坏/交互的距离上限**）；超出报 `... is out of reach (move closer)`。
+  - `reachableSand(reach)`/`hasReachableSand(reach)` 的 `reach` 是独立参数，允许 `0 < reach <= 8`，不要与 `inReach` 混用。`placeBlock` 会检查目标相邻的支撑方块；点击支撑方块可比目标位置远约 1 格，从平台边缘放置时通常无需额外前移。
+
+### 1.6 导入其他脚本（`import`）
+
+- 顶层独立行：`import "libs/common.mcs";`（路径相对脚本根目录，缺省按 `.mcs` 处理，末尾分号可省略）。共享库放在 `scripts/libs/`；Scripts 页面只扫描脚本根目录这一层的 `.mcs`，`libs/` 不会列为脚本模块。
+- 同一库只展开一次；循环导入、缺失文件、越界路径（`../`）报错；库内不允许 `script` 元数据块或 `param` 声明。
+- 库内容在 import 位置内联，与主脚本处于同一全局作用域（无命名空间）；跨文件重复函数名报错；库语法/运行错误映射回原库文件名与行号（如 `at boom() libs/rt.mcs:3:5`）。修改主脚本或库文件后，在 Scripts 页点击 **Refresh** 重新加载（运行中的脚本会重启）；已导入脚本的参数设置保留。
+
+### 1.7 Baritone 控制
+
+| 命令（别名） | 行为 |
+|---|---|
+| `#stop` / `#cancel`（`#c`） | 停止全部运行中脚本：正常停用模块、清理移动与破坏、关闭脚本打开的界面；聊天提示 `Stopped N running script(s) (Baritone #stop).` |
+| `#pause`（`#p`、`#paws`） | 暂停全部运行中脚本；聊天提示 `Scripts paused (Baritone paused).` |
+| `#resume`（`#r`、`#unpause`、`#unpaws`） | 恢复全部脚本；聊天提示 `Scripts resumed (Baritone resumed).` |
+
+- 暂停状态每个客户端 tick 从 Baritone 暂停进程读取，因此 AutoEat/AutoGap 的 `pause-baritone`、宏或 `chatControl` 引起的暂停同样生效；`#stop`/`#cancel` 由聊天监听处理。若只想让脚本停在当前阶段而不停用模块，请用 `#pause`。
+
+## 2. 全局对象与函数
+
+| 名称 | 说明 |
+|---|---|
+| `world` | 世界状态、方块/区块/实体/掉落物查询、种子群系、交互与挖掘（§4） |
+| `player` | 玩家状态、视角、移动与 Air Jump（§5） |
+| `inv` | 玩家物品栏（§6） |
+| `container` | 打开并操作箱子、木桶、潜影盒、漏斗、发射器、投掷器与驴/马/羊驼箱（§7） |
+| `craft` | 合成（§8） |
+| `modules` | 查询/管理其他模块、借用其功能（§9） |
+| `self` | 当前脚本模块自身（§10） |
+| `params` | 当前脚本参数，读写即读写对应模块设置（§10） |
+| `chat` | 聊天栏：`info/warn/error(msg)`、`send/say(msg)`、`command/cmd(cmd)` |
+| `log` | 客户端日志/控制台：`info/warn/error/debug(...)`，多个参数以空格连接 |
+| `cache` | 按脚本 ID 隔离的内存字符串缓存（§10） |
+| `os` / `http` / `json` / `items` | 系统调用、HTTP 客户端、`json.parse(text)`/`json.stringify(value, pretty?)`、物品注册表查询（§11） |
+| `sleep(ticks)` / `sleepMillis(ms)` | 按 tick / 毫秒等待，可取消 |
+| `pos(x,y,z)` / `blockPos(...)`、`vec(x,y,z)` / `vec3(...)` | 构造 `PosValue` / `VecValue` |
+| `fail(msg)` / `assert(cond, msg?)` | 抛出运行时错误（也是内建函数；§12） |
+
+> `chat.*` 与 `self.info/warn/error` 的聊天前缀为脚本标题（`[标题] 消息`）；`log.*` 前缀为 `[Script: 标题]`。`chat.command` 自动去掉前导 `/`。`cache` 的值为字符串，`set(key, null)` 删除键。
+
+## 3. 内建函数与语言
+
+- 类型/长度：`len(x)`（字符串长度、列表元素数或映射键数）、`str(x)`、`int(x)`、`double(x)`、`bool(x)`、`typeof(x)`。
+- 数学：`abs(x)`、`floor(x)`、`ceil(x)`、`round(x)`、`sqrt(x)`、`pow(a,b)`、`min(a,b,...)`、`max(a,b,...)`、`clamp(x,min,max)`、`random()`（[0,1)）、`randInt(min,max)`、`range(end | start,end | start,end,step)`（结束值不含；step 不能为 0）。
+- 字符串/集合：`join(list, sep)`、`split(text, sep)`、`contains(container, value)`、`keys(map)`、`values(map)`。
+- 错误：`fail(msg)`；`assert(cond, msg?)`（默认消息 `Assertion failed`）。
+- 语法、类型与真值规则、运算符、`let`/`function`、`if`/`while`/`for-in`/`for(;;)`、`switch`、`try/catch/finally`、`throw`、字符串/列表/映射方法、`param` 与 `script` 元数据块等，详见 [USER_GUIDE.md](USER_GUIDE.md)。
+- `async`/`await` 只是可读性标记：脚本没有真正的并发，`await` 仅求值其操作数。函数不是一等值（不能赋给变量或作为参数传递），也没有闭包；函数在顶层环境词法作用域中定义，可直接递归/互相调用；嵌套调用有最大深度限制。
+- 语言没有类、模块命名空间、Java 互操作或反射；外部能力均来自本文档列出的宿主对象。
+
+## 4. `world` — 世界、方块、实体与交互
+
+### 4.1 状态属性（属性，无括号）
+
+以下均为属性（无括号）：`dimension`（维度 ID，如 `minecraft:overworld`）、`difficulty`（`peaceful`/`easy`/`normal`/`hard`）、`timeOfDay`（0..24000）、`gameTime`、`day`（`gameTime / 24000`）、`weather`（`clear`/`rain`/`thunder`）、`raining`、`thundering`、`tps`（服务端 TPS 估计，按世界时间更新包间隔）、`clientTps`（客户端 TPS 估计，滚动 tick 采样平滑）、`ping`（毫秒）、`fps`。
+
+### 4.2 读取世界、区块与表面
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `world.biome(pos)` | string | 群系 ID；**区块未加载时报错** `Chunk at ... is not loaded` |
+| `world.light(pos)` | int | 光照等级 |
+| `world.chunkLoaded(pos)` / `world.chunkLoaded(x, z)` | bool | 区块是否已加载（按客户端区块管理器判断） |
+| `world.waitChunk(pos, timeoutTicks?)` | bool | 等待区块加载，默认 200 tick；超时返回 false |
+| `world.block(pos)` / `getBlock(pos)`、`world.blockId(pos)` | `BlockValue` / string / null | 未加载返回 null |
+| `world.hasBlock(pos, blockId)` 或 `world.hasBlock(pos, blockIds)` | bool | 是否为指定方块（或 ID 列表之一）；未加载返回 false |
+| `world.surfaceY(x, z)` / `world.surfaceY(pos)` | int | 该列最高阻挡移动方块的 Y（heightmap）；未加载返回 -1；整列为空返回世界底部下方 |
+| `world.isExposedSurface(pos)`（别名 `isOpenSurface`） | bool | 点是否暴露于天空：`y >= 列顶 + 0.45`；未加载返回 false |
+| `world.isSafeToMine(pos)`（别名 `safeToMine`） | bool | 挖掉该方块是否不会释放流体（§4.6）；未加载返回 false |
+
+### 4.3 种子生物群系（1.20.1 主世界）
+
+客户端不会从服务端获得原始世界种子，必须由脚本/用户显式传入 `seed`（十进制有符号 64 位整数）。查询使用客户端内置的 1.20.1 原版 multi-noise 世界生成数据，直接按种子计算主世界群系，**不要求区块已加载，仅支持主世界**。
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `world.seedBiome(pos, seed)`（别名 `biomeFromSeed`） | string | 种子在 `pos` 处的原版群系 ID；`pos` 的 Y 参与采样 |
+| `world.isDesert(pos, seed)` | bool | `seedBiome(pos, seed) == "minecraft:desert"` |
+| `world.desertRegion(pos, seed, opts?)` | map | 以 `pos` 所在粗网格为中心，对种子沙漠图做连通区域 BFS |
+
+- **采样高度**：地表群系请使用 `y=256` 或 `y=316`，不要用 `y=64`（高地势下方可能落入地下群系）。`seedBiome`/`isDesert` 使用传入 `pos` 的 Y；`desertRegion` 使用 `opts.y`（默认 256）。
+- `desertRegion` 的 `opts`：`cellSize` 默认 32（8..256）、`connectDistance` 默认 64（0..1024）、`maxCells` 默认 4000（1..20000）、`y` 默认 256。返回 `{ key, seed, cellSize, connectDistance, y, minGx, maxGx, minGz, maxGz, minX, maxX, minZ, maxZ, cells, truncated }`：`minX = minGx*cellSize`、`maxX = (maxGx+1)*cellSize`（Z 同理），`cells` 为 `[[gx,gz], ...]` 升序，达到 `maxCells` 时 `truncated=true`；附近找不到沙漠时报错。使用前应显式校验（例如比较 `world.biome(pos)` 与 `world.isDesert([pos.x, desertY, pos.z], seed)`）再查询。
+
+### 4.4 搜索、分析与掉落物
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `world.findBlocks(minPos, maxPos, blockIds?)` | `BlockValue[]` | 在闭区间立方体内按 ID 查找，默认按距玩家由近到远排序；不传 `blockIds` 返回所有非空气方块；跳过未加载区块；总体积上限 **1,000,000** |
+| `world.surfaceSand(minPos, maxPos)` | map[] | 可采地表沙段：列顶为沙的连续沙段，或向下最多 40 格内、顶部/侧面有露天空气的沙段；剔除流体不安全与受沙柱塌落影响的块。返回 `{x,z,topY,bottomY,count,top}`（同一 `(x,z)` 可多段，Y 范围与 `[minPos.y,maxPos.y]` 相交才返回）；列数上限 **262,144**；跳过未加载区块 |
+| `world.reachableSand(reach, opts?)` | `PosValue[]` | 眼到方块中心 ≤ `reach`（`0 < reach <= 8`）的可采地表沙；按 Y 从高到低、同层按距眼睛由近到远排序；`opts.ignoreFalling` 默认 **true**（跳过正被 `falling_block` 覆盖的沙）；跳过未加载区块 |
+| `world.hasReachableSand(reach)` | bool | 是否存在 `reachableSand(reach)` 中的可采沙；用于移动提前停止（`0 < reach <= 8`） |
+| `world.escapeInfo(opts?)` | map | 分析地下/洞穴/坑/脱困目标；`opts.maxRadius` 默认 32（4..48）。返回 `{underground, cave, pit, exit, target, targetDistance, climb, ceilingBlocked, maxRadius}`：`exit` 为最近可达开放天空空气格 `[x,y,z]` 或 null；`target` 为最近坑沿 `[tx, feetY, tz, surfaceY]`（`feetY = surfaceY + 1`）或 null；无目标时 `targetDistance=-1`、`climb=0.0` |
+| `world.walkRoute(from, to, opts?)` | map | 在 `from`/`to` 附近可站立地表列上做 8 邻域 Dijkstra（每步最多升降 1 格，列顶非流体、非空气、有碰撞形状且上方无流体）。`opts`：`maxDetour` 默认 1.6（1.0..4.0）、`maxY` 默认 1.5（0..4）、`radius` 默认 24（1..48）、`maxNodes` 默认 12000（100..50000）。返回 `{ok, reason, length, straight, detour, yDiff, vertical, startTop, targetTop, nodes}`；`ok=true` 仅表示近似可步行且绕行在限制内，并非 Baritone 实际寻路结果；掉落物被沙盖埋住、悬空或玩家不在起点表面时 `ok=false` |
+| `world.containersNear(center, radius?)` | `BlockValue[]` | 半径内可打开的容器：箱子/陷阱箱、木桶、潜影盒、漏斗、发射器、投掷器；双箱只保留一侧；按距 `center` 由近到远；`radius` 默认 4（0..32）；跳过未加载区块 |
+| `world.entities()` / `world.entitiesNear(pos, radius?)` | `EntityValue[]` | 当前世界全部实体 / 半径内实体（默认 16，按距 `pos` 排序） |
+| `world.entitiesOfType(type, pos?, radius?)` | `EntityValue[]` | `type` 可为字符串、字符串列表或 `"*"`；默认中心玩家、半径 16 |
+| `world.nearestEntity(type, pos?, radius?)` | `EntityValue` / null | 最近的存活匹配实体；`type` 传 `null` 或 `"*"` 表示任意；默认中心为玩家、半径 16 |
+| `world.players()` / `world.nearestPlayer(pos?, radius?)` | `EntityValue[]` / `EntityValue` / null | 其他在线玩家（不含自己，按距离排序）/ 最近的其他玩家（默认半径 32） |
+| `world.itemDrops(pos?, radius?, ids?, opts?)`（别名 `itemsNear`） | `EntityValue[]` | 掉落物实体；`pos` 默认玩家位置，`radius` 默认 8，`ids` 可筛选物品；按距中心排序。`opts`：`maxDropDepth` 默认 **3.0**（0..24；默认与 `exposedOnly` 模式下忽略低于搜索中心超过该值的掉落物）；`exposedOnly`（bool）仅保留暴露于天空的掉落物；`groundOnly`（bool）仅保留“地面掉落物”（露天且不在深窄坑/竖井，或位于连续沙盖正下方且沙盖厚度 ≤ `maxCoverDepth`；此时改用 `maxRelativeDepth`/`maxCoverDepth` 判定，不再应用 `maxDropDepth`）；`maxRelativeDepth` 默认 0（0..16，判断深窄坑）；`maxCoverDepth` 默认 8（0..16）。不传 `opts` 时仍应用 `maxDropDepth` 的默认深度过滤 |
+
+- **`escapeInfo` 判定要点**：脚列取玩家 AABB 覆盖的列（`floor(x±0.3)`、`floor(z±0.3)`，最多 4 列），避免踩方块边界时误判。`underground` 表示无法从脚部/头部空气连通到开放天空空气格（开放天空的坑/竖井、孤立浮空方块下方不算地下）；`cave` 表示所有脚列头顶近处有实心遮挡且玩家低于周围地表；`pit` 表示 8 个方向的地表都明显高于玩家且头顶无实心遮挡；`exit` 为最近可达开放天空空气格，可直接作为 `moveTo` 目标；`ceilingBlocked` 仅当所有脚列在脚部到目标高度之间均被堵住时为 true。
+- **区块加载**：`biome` 与 `container.openBlock` 在未加载区块报错；`block` 返回 null，`surfaceY` 返回 -1，`isSafeToMine`/`isExposedSurface` 返回 false，搜索/扫描类 API 跳过未加载区块。判断区块请用 `world.chunkLoaded`/`waitChunk`。
+
+### 4.5 宿主值：`EntityValue`、`BlockValue`、`ItemValue`
+
+- `EntityValue`：`id`/`type`、`entityId`、`uuid`、`name`、`customName`、`pos`、`blockPos`、`eyePos`、`velocity`、`alive`、`removed`、`onGround`、`isPlayer`、`isItem`、`item`（掉落物的 `ItemValue`）、`itemCount`、`hasChest`、`health`、`maxHealth`、`age`、`distanceTo(target)`。`world.*` 返回客户端实体快照；交互前应重新检查 `alive`。
+- `BlockValue`：`id`/`block`、`pos`、`properties`/`props`、`prop(name)`/`get(name)`/`property(name)`、`hasProp(name)`、`is(id)`、`air`、`replaceable`、`solid`、`hardness`、`fluid`（流体 ID 或 null）。
+- `ItemValue`：`id`/`itemId`、`count`、`slot`、`name`、`empty`、`maxCount`、`maxDurability`、`damage`、`durability`（剩余耐久，无耐久物品为 -1）、`isTool`、`isArmor`、`isFood`、`isBlock`、`unbreakable`、`miningSpeed(block)`、`suitableFor(block)`、`hasEnchantment(id)`、`enchantmentLevel(id)`、`enchantments()`。
+
+### 4.6 方块与实体交互
+
+| 调用 | 说明 |
+|---|---|
+| `world.useBlock(pos, opts?)`（别名 `interact`） | 右键方块。`opts`：`face`（`north/south/east/west/up/down`，默认朝向玩家）、`hand`（`main`/`off`，默认 `main`）、`sneak`（bool，默认 **false**）。默认强制不潜行（即使玩家正按 Shift 或手持方块），结束后恢复原潜行状态；`sneak: true` 可强制潜行 |
+| `world.useOn(clickPos, face, opts?)` | 以指定面右键方块；`opts.hand`、`opts.sneak`（默认 false，强制不潜行，结束后恢复） |
+| `world.placeBlock(pos, opts?)` | 在 `pos` 放置主手（或 `opts.hand`）物品；目标须为空气/可替换/流体。自动寻找实心支撑并点击朝向 `pos` 的面（`opts.face` 可指定优先面）。默认**强制潜行**，避免误触相邻拉杆/活板门/箱子；`opts.sneak: false` 可覆盖。不会移动玩家，调用前需在可达距离内 |
+| `world.attack(pos, opts?)`（别名 `leftClick`） | 左键点击方块一次（不等待破坏）；`opts.face?`。适合瞬间破坏（火把、线等） |
+| `world.mine(pos, opts?)`（别名 `breakBlock`） | 持续挖掘直到方块消失/改变，返回 bool。`opts`：`timeoutTicks` 默认 240（扣暂停 tick）、`face?`、`reach` 默认 4.5（`>0` 且 `<=6.0`），以及工具约束（下）。流体不安全或主手不满足工具约束时取消破坏并抛错；超时返回 false |
+| `world.mineBatch(positions, opts?)`（别名 `breakBlocks`） | 批量流水线挖掘，最多 **2048** 个位置。`opts`：`id` 目标方块 ID（默认 `minecraft:sand`）、`reach` 默认 4.5（`<=6.0`）、`intervalTicks` 0..200（默认 0）、`timeoutTicks` 单块 2..400（默认 40），以及工具约束。返回 `{mined, skipped, failed, failedPositions, unsafe, unsafePositions, toolLost, remaining, ticks, cancelled}`；玩家/世界不可用时含 `error` |
+| `world.attackEntity(entity)` / `world.interactEntity(entity, opts?)` | 左键攻击实体一次（需在实体交互距离内）/ 右键实体；`opts.hand?`、`opts.sneak?`（默认 false 强制不潜行；`true` 强制潜行，适合驴/马等实体），结束后恢复原潜行状态 |
+| `world.useItem(opts?)` / `world.stopUsingItem()` | 使用当前主手/副手物品（如进食；`opts.hand?`）/ 停止使用物品 |
+
+- **潜行自动管理**：`useBlock`/`useOn`、`container.openBlock`、`craft` 打开工作台时临时取消潜行；`placeBlock`、`container.open(entity)`（驴/马/羊驼）、`world.interactEntity(..., {sneak:true})` 临时潜行；操作后恢复玩家原来的潜行状态。需要持续潜行时用 `player.sneak(true/false)`（不受自动恢复影响）。
+- **工具约束（`mine`/`mineBatch`）**：只有提供 `opts.toolIds`（字符串或非空物品 ID 列表）时才启用工具约束；省略 `toolIds` 时 `toolEfficiency`/`toolMinDurability` 不生效。`opts.toolEfficiency` 为最低 Efficiency 等级 0..10（默认 0 = 不检查）；`opts.toolMinDurability` 为耐久阈值 0..10000（默认 1；0 = 不检查耐久）。启用时主手须匹配 `toolIds`、Efficiency ≥ `toolEfficiency`，且剩余耐久 **≥** 阈值：
+  - 剩余 `>=` 阈值时**可以开始**下一块（包括把耐久从 `M` 挖到 `M-1` 的“越线块”）；剩余 `<` 阈值时不会开始任何新块，因此实际耐久最低只会到 `toolMinDurability - 1`（阈值 5 可挖到剩 4；默认阈值 1 允许从余 1 挖到 0，工具可在该块损坏）。
+  - `world.mine` 开始前或途中失配时取消破坏并抛 `Refusing to mine <pos>: required tool is not in the main hand.` / `... required tool is no longer in the main hand.`。
+  - `world.mineBatch` 每 tick/每块开始前检查主手；失配立即取消当前破坏并结束，返回 `toolLost=true`、`remaining`（当前块 + 未处理块数，不计 `failed`）。脚本应重新选工具并只重试剩余方块。
+- **流体安全（`isSafeToMine`/`mine`/`mineBatch`）**：满足任一条件即不安全——目标 3×3×3 邻域内存在流体（不含自身）；连续沙柱中某块不安全时其下方所有块都不安全；沙段上方仅隔空气/可替换方块（最多 8 格）存在流体。`mine` 会取消破坏并抛 `Refusing to mine <pos>: removing it could release an adjacent fluid.`；`mineBatch` 跳过并计入 `unsafe`/`unsafePositions`；`surfaceSand`/`reachableSand` 已剔除不安全块。
+- **TOCTTOU**：所有交互都是“检查 → 发送 → 返回”，网络延迟后服务端仍可能改变结果。操作后应重新读取状态验证（如 `world.block(pos)`、`block.prop("powered")`、`inv.count(...)`），重试时基于当前状态。原版没有可直接设置拉杆 `powered` 的交互，应采用“读取 → 判断 → 切换 → 重新读取验证”的模式。
+
+## 5. `player` — 玩家状态与移动
+
+### 5.1 状态属性（属性，无括号）
+
+`pos`、`blockPos`、`eyePos`、`x`、`y`、`z`、`health`、`maxHealth`、`absorption`、`food`、`saturation`、`air`、`xpLevel`、`dead`、`alive`、`onGround`、`sneaking`、`sprinting`、`usingItem`、`inWater`、`inLava`、`fallDistance`、`yaw`、`pitch`、`facing`（`north/south/east/west/up/down`）、`gameMode`（`survival/creative/adventure/spectator`）、`selectedSlot`、`heldItem`（`ItemValue`/null）、`offhandItem`（`ItemValue`/null）。
+
+> `food` 为饥饿值、`saturation` 为饱和度。`player.heldItem`/`player.offhandItem` 是**属性**；`inv.heldItem()`/`inv.offhandItem()` 是**函数**，需要括号（§6）。
+
+### 5.2 查询、视角与动作
+
+| 调用 | 说明 |
+|---|---|
+| `player.distanceTo(target)` / `player.inReach(posOrEntity, margin?)` | 到位置/实体/向量的距离（从脚部计）/ 眼到目标中心 ≤ `4.5 + margin`（交互判定建议 `margin <= 0`） |
+| `player.lookAt(target, opts?)` / `player.look(yaw, pitch)` | 转向目标（`opts.wait: true` 等待 1 tick，同步发送视角与落地状态包）/ 直接设置视角并同步服务端 |
+| `player.jump()` | 跳跃一次；**空中也可调用**（与 Meteor Air Jump 相同物理，可用于续跳/爬升） |
+| `player.sneak(on)` / `player.sprint(on)` / `player.swing()` | 切换潜行/疾跑并同步输入与服务端按键包 / 挥手动画 |
+
+### 5.3 移动（Baritone）与短距直走
+
+- 移动基于 Baritone；移动期间临时关闭 `allowBreak`、`allowPlace`、`allowParkourPlace`，结束/超时/取消/失败时恢复并取消路径。返回 `true` 后仍建议检查 `distanceTo`/`inReach`。
+- **移动清理**：脚本无论以何种方式结束（正常完成、`self.disable()`、出错/`fail`、死亡、断线、手动停用），都会立即取消当前移动并恢复 Baritone 设置；`player.stopMoving()` 只停止移动，不退出脚本。
+
+| 调用 | 说明 |
+|---|---|
+| `player.moveTo(target, range?, timeoutTicks?, opts?)`（别名 `moveNear`、`goto`） | Baritone `GoalNear` 移动到目标范围内。`range` 默认 1（0..64；`0` 表示精确站到目标方块）；`timeoutTicks` 默认 600，**`<= 0` 表示无超时**；`opts` 见下。返回 bool |
+| `player.moveToXZ(x, z, range?, timeoutTicks?, opts?)`（别名 `gotoXZ`） | 水平移动（Baritone `GoalNearXZ`），只约束 X/Z 距离，由 Baritone 选择地表 Y；`range` 默认 1，`timeoutTicks` 默认 600（`<=0` 无超时）；`opts` 同上 |
+| `player.walkTo(target, opts?)`（别名 `moveDirect`） | 不寻路的短距离直线直走，适合 ≤8 格、大致同层的目标；`opts` 见下。返回 bool |
+| `player.airJumpTo(target, opts?)`（别名 `jumpTo`） | Air Jump 爬升/移动，返回 bool；见下 |
+| `player.airJumpPickup(target, opts?)`（别名 `pickupJump`） | 直线 Air Jump 飞向掉落物方块中心并落地，返回 bool；见下 |
+| `player.moveTo` / `moveToXZ` / `walkTo` | 开始前若玩家已在 `underground`/`cave` 中，默认拒绝启动并返回 false；移动途中进入任一状态立即中止并返回 false |
+| `player.stopMoving()` | 停止移动：取消 Baritone 路径与 `walkTo` 任务、清除速度覆盖、清空强制按键/移动输入、停止疾跑、水平速度归零、取消方块破坏；返回 null |
+
+**`moveTo` / `moveToXZ` 的 `opts`**
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `stopOnReachableSand` | 关闭 | 数字 `0.1..8`（`true` 等价 4.5，`false`/0 关闭）。寻路途中一旦有可采地表沙进入该距离，立即停止路径并返回 `true` |
+| `stallTicks` | 0 | 0..600；`>0` 时若连续该 tick 数位移 `< 0.3` 格则提前中止并返回 false（从移动开始即计时，原地不动也会触发） |
+| `speed` | 0 | 0..20 方块/秒，0 = 关闭。经脚本速度覆盖（类似 Meteor Speed 的 Vanilla 模式）缩放 Baritone 的水平速度；接近目标 3.5 格内自动降速；持续无净进展时先撤掉覆盖并跳一次，仍无进展才中止；用户自行启用 Meteor `Speed` 模块时以用户模块为准。移动结束/超时/失败/取消时清除覆盖；暂停期间路径冻结，恢复后继续 |
+| `allowUnderground` | false | bool；默认拒绝在洞穴/地下启动，进入即中止。设为 `true` 仅用于脱困/出口步行（可从洞穴内启动并走出） |
+
+- 移动结束条件：进入目标、达到时限、`stallTicks` 触发、连续 20 tick Baritone 无活动，或进入洞穴/地下（未允许时）。`timeoutTicks <= 0` 不设时间上限；暂停期间冻结，超时按实际活动 tick 计算（扣除暂停 tick）。
+
+**`walkTo(target, opts?)`**
+
+- `opts`：`range` 默认 0.6（0..8）、`timeoutTicks` 默认 80（1..600）、`speed` 默认 0（0..20 方块/秒；0 → 5.6，即原版疾跑速度）、`jump` 默认 true、`stallTicks` 默认 20（0..100；0 关闭）。
+- 开始前先取消 Baritone 移动；由客户端 tick 任务转向并用速度覆盖朝目标推进，重力与跳跃仍为原版行为。接近目标时步长自适应（`min(speed/20, max(0.06, 水平距离*0.5))`）；仅当目标高度不低于玩家约 0.35 格且在地面撞到障碍时起跳，下台阶/进入低处靠重力。
+- 振荡/卡住时最多做 2 次“边缘轻推”（跳一次并朝目标推 5 tick），用尽后返回 false；检测到进入洞穴/地下立即中止并返回 false。
+- 到达条件：水平距离 ≤ `range` 且 `|dy| ≤ 1.2`。超时、卡住、振荡（轻推用尽）、进入洞穴、取消或 `#stop` 返回 false；暂停时冻结并清除速度覆盖与水平速度，恢复后继续；结束时始终清除速度覆盖与水平动量。不做寻路、不绕障；远距离或复杂地形请用 `moveTo`/`moveToXZ`。
+
+**`airJumpTo(target, opts?)`**
+
+- `opts`：`speed` 默认 0.20（0.05..0.28 格/tick）；`speedBps` 默认 0（0..20 方块/秒，`>0` 时覆盖 `speed`，取 `bps/20` 并钳制 0.05..1.0 格/tick）；`jumpTicks` 默认 8（1..20；`>=7` 为安全连续节奏，每周期含下落包，`jumpTicks=8` 约 1 格/8 tick；`<7` 为快速 burst 模式）；`burstTicks` 默认 50（10..70）；`recoverTicks` 默认 10（6..20，等待下落包重置服务端漂浮计数）；`range` 默认 0.9（0.2..4）；`timeoutTicks` 默认 300（**`0` 表示无超时**，否则 20..2400）；`requireGround` 默认 false（true 时还须真正落地且在目标高度范围 `target.y - 0.05 .. target.y + 0.75` 内）；`stuckTicks` 默认 0（0 关闭，20..200；相对锚点 3D 位移连续该 tick 数 `< 0.9` 格则提前中止并返回 false，3D 判定避免把竖直爬柱误判为卡住）。
+- 到达条件：水平距离 ≤ `range` 且玩家 Y ≥ `target.y - 0.05`（`requireGround` 另有上面约束）；到达后等待落地并保持水平速度为 0；超时/卡住/取消返回 false。
+- 跳跃节奏由客户端 tick 任务精确执行：`jumpTicks >= 7` 每周期至少包含一次下落包；`jumpTicks < 7` 按 `burstTicks`/`recoverTicks` 循环。部分服务端对连续漂浮 tick 有踢出限制（约 81 tick），不要在没有恢复周期的情况下持续逐 tick 跳跃；`airJumpTo` 开始与失败时也会清理 Baritone 移动状态，跳跃期间不要同时调用 `moveTo`/`moveToXZ`。
+
+**`airJumpPickup(target, opts?)`**
+
+- 从当前位置沿直线 XZ 飞向目标方块中心（XZ 取 `floor+0.5`，Y 为传入目标 Y），只在必要时用安全 burst 跳跃维持巡航高度，对准后下降并落地；在目标 XZ 落地后返回 true；超时、取消、进入洞穴/死亡/断线返回 false。
+- `opts`：`speed` 默认 0.28（0.05..0.28 格/tick）；`speedBps` 默认 0（0..20 方块/秒，>0 覆盖 `speed`）；`alignRange` 默认 0.25（0.05..0.8）；`maxLift` 默认 10（0..40）；`timeoutTicks` 默认 600（20..2400）；`noFall` 默认 false；`landingJump` 默认 true（`noFall=true` 时强制关闭）；`jumpTicks` 默认 1（1..20）；`burstTicks` 默认 50（10..70）；`recoverTicks` 默认 10（6..20）；`cruiseY` 可选（-64..320，不传时自动取 `max(dropY+2, 直线路径最高地表+2)`）。
+- 飞行中仅在接近巡航高度仍被水平阻挡时才抬高巡航高度（每次 +1.5、有上限、有间隔）；进入 `underground`/`cave` 立即中止并返回 false；暂停时冻结且不计超时；结束/取消清理水平速度。默认在离地约 1.7 格时执行一次 `jump()` 重置摔落距离；`noFall=true`（Meteor No Fall 已启用时可由脚本传入）或 `landingJump=false` 时直接落地。
+
+## 6. `inv` — 玩家物品栏
+
+### 6.1 槽位索引
+
+| 索引 | 含义 |
+|---|---|
+| `0..8` / `9..35` | 快捷栏（`0` 为当前选中槽位）/ 主背包（27 格） |
+| `36` / `37` / `38` / `39` | 靴子（feet）/ 护腿（legs）/ 胸甲（chest）/ 头盔（head） |
+| `40` | 副手 |
+
+`ItemValue.slot` 使用以上原始索引；`armor("head"/"chest"/"legs"/"feet")` 会自动映射。
+
+### 6.2 读取
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `inv.size()` | int | 总槽位数（41） |
+| `inv.slots(includeArmor?)`（别名 `contents`、`items`） | `ItemValue[]` | 非空槽位；`includeArmor` 默认 true |
+| `inv.get(index)` | `ItemValue` / null | 指定索引（0..40） |
+| `inv.find(itemId)` | `ItemValue` / null | 全物品栏查找（快捷栏 → 主背包 → 副手 → 护甲） |
+| `inv.findHotbar(itemId)` / `inv.findInventory(itemId)` | `ItemValue` / null | 仅快捷栏 0..8 / 仅主背包 9..35 |
+| `inv.findAll(itemId)` / `inv.count(itemId)` | `ItemValue[]` / int | 所有匹配堆叠 / 0..40 中该物品总数 |
+| `inv.held()` / `inv.heldItem()` / `inv.mainHand()`、`inv.offhandItem()` | `ItemValue` / null | 当前主手物品 / 副手物品（均为函数） |
+| `inv.heldSlot()` / `inv.freeSlots()` / `inv.emptySlots()` | int / int / int[] | 当前快捷栏选中索引 0..8 / 0..35 中空槽位数 / 空槽位索引 |
+| `inv.isFull()` / `inv.spaceFor(itemId)` / `inv.canAccept(itemId)` | bool / int / bool | 0..35 是否全部非空 / 还能容纳多少个 / 是否至少能放 1 个 |
+| `inv.bestToolFor(blockOrId, minDurability?)`（别名 `bestTool`） | `ItemValue` / null | 在 0..35 中选最适合挖掘该方块且剩余耐久 ≥ `minDurability`（默认 1）的工具；按挖掘速度最高、剩余耐久最高排序 |
+| `inv.armor(slot)` | `ItemValue` / null | `slot` 为 `head/chest/legs/feet`（或 `helmet/chestplate/leggings/boots`）或 `0..3`（0=head..3=feet） |
+| `inv.armorSlots()` | `ItemValue[]` | 护甲槽非空物品 |
+
+### 6.3 修改
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `inv.select(hotbarSlot)`（别名 `selectHotbar`） | bool | 选择快捷栏 0..8 并同步服务端 |
+| `inv.swap(a, b)` | bool | 交换 0..40 中任意两个索引（快捷栏与非快捷栏用 SWAP 包，其余用三次点击）；结束时验证光标为空 |
+| `inv.moveToHotbar(index, hotbarSlot?)` | int | `index` 为 0..40：0..8 直接选中；9..40 移到快捷栏并选中（省略 `hotbarSlot` 时选首个空快捷栏，全满用当前槽）。返回快捷栏索引，失败 -1 |
+| `inv.hold(itemId)`（别名 `holdItem`） | int | 快捷栏有则选中；否则从主背包移到快捷栏并选中；找不到返回 -1 |
+| `inv.equipArmor(itemId)` | bool | 从 0..35 找匹配护甲并装备到对应护甲槽，返回是否成功 |
+| `inv.dropSlot(index, all?)` / `inv.drop(itemId, all?)` | bool | 丢弃该槽位物品 / 丢弃 0..35 中匹配物品；`all` 默认 true（false 只丢 1 个） |
+
+- 聊天栏/物品栏/暂停菜单/Meteor 界面打开时仍可修改物品栏；若当前开着容器界面，会报 `A container screen is open...`，请先 `container.close()` 或改用 `container.*`。
+
+## 7. `container` — 容器与驴箱
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `container.open(target, opts?)` | `ContainerValue` | `target` 须为 `PosValue`（如 `params.pos1`/`pos(x,y,z)`）或 `EntityValue`；`opts.timeoutTicks` 默认 60。先关闭当前容器界面，再交互并等待服务端打开界面 |
+| `container.openBlock(pos, timeoutTicks?)` / `container.openEntity(entity, timeoutTicks?)` | `ContainerValue` | 仅方块容器（接受 `PosValue` 或 `[x,y,z]`；区块未加载报 `Chunk at ... is not loaded`）/ 仅实体容器（需 `EntityValue`；对驴/马/羊驼等自动潜行交互，避免骑乘）；默认超时 60 tick |
+| `container.close()` / `container.isOpen()` | null / bool | 关闭当前容器界面 / 当前是否打开着脚本可识别的容器界面 |
+
+- 支持的方块：箱子/陷阱箱（含双箱）、木桶、潜影盒、漏斗、发射器、投掷器。支持的界面：通用容器、潜影盒、马/驴箱、漏斗、3×3 容器；其他界面（熔炉、玩家背包、GUI）会报 `Unexpected screen opened` 或超时。
+- 打开容器会替换当前聊天/物品栏/Meteor 界面；脚本结束/出错时自动关闭本次脚本打开过的容器界面，玩家自己打开的箱子不会被关闭。
+- 驴箱：`container.openEntity`/`container.open(donkey)` 会自动处理潜行与恢复；无箱驴潜行右键也会打开只有鞍/护甲槽的马界面，脚本应先检查 `donkey.hasChest`。
+
+`ContainerValue` 成员（放入使用 `deposit`）：
+
+| 成员/调用 | 说明 |
+|---|---|
+| `kind`（别名 `type`）、`pos` / `blockPos`、`entity` | `chest` / `barrel` / `shulker_box` / `hopper` / `dispenser` / `dropper` / `entity_chest` / `container`；方块容器位置与实体容器 `EntityValue`（另一项为 null） |
+| `size` / `capacity`、`slots()` / `contents` | 容器自身槽位数（不含玩家背包；马界面含鞍/护甲/箱子槽）/ 非空槽位 `ItemValue[]`（`slot` 为容器内索引 0..size-1） |
+| `get(index)`、`find(itemId)`、`count(itemId)`、`freeSlots()` | 读取容器槽位/查找/计数/空位数 |
+| `spaceFor(itemId)`、`isFull(itemId?)` | 还能容纳多少；不传参数判断是否所有槽位都满堆叠，传 itemId 判断 `spaceFor(itemId)==0` |
+| `take(itemId)` | 将容器中所有该物品收入玩家背包，返回实际转移数量；背包放不下的部分留在容器 |
+| `deposit(itemId)` | 将玩家背包中所有该物品移入容器，返回实际转移数量；同一客户端 tick 内对全部匹配堆叠连续 Shift+Click，随后等待服务端应用并反复检查（最多 8 次尝试/连续 2 次无进展），最后等待数量与空间稳定；严格服务端可能只处理部分点击，调用后应校验 |
+| `close()` | 关闭该容器（同 `container.close()`） |
+
+- 操作容器期间不要同时调用 `world.*` 交互或手动点击界面槽位。`take`/`deposit` 不会自动重试“部分失败”的堆叠；若结果不满足需求，请检查 `count`/`spaceFor` 后再次调用或按脚本逻辑处理。
+
+## 8. `craft` — 合成
+
+| 调用 | 返回 | 说明 |
+|---|---|---|
+| `craft.canMake(itemId, count?)` | bool | 按当前物品栏与 8 格内是否有合成台，判断能否合成 `count` 个（默认 1）；不改变状态 |
+| `craft.make(itemId, count?)`（别名 `craft`） | int | 合成 `count` 个（默认 1），返回实际合成出的数量；自动选择可制作的配方（2×2 玩家合成格或附近的合成台），需用合成台时打开它（须在 4.5 格交互距离内，否则报错），完成后关闭 |
+| `craft.close()` | null | 关闭脚本打开的合成台界面 |
+
+- 仅支持 `RecipeType.CRAFTING`（有序/无序工作台配方）；不支持熔炼、锻造、切石与交易。合成台搜索范围为玩家周围 8 格内最近的 `crafting_table`；实际打开要求眼到方块中心 ≤ 4.5 格，超出会报 `Crafting table at ... is out of reach (move closer)`（需先走近），未命中不会自动寻路。
+- 自动选材并逐个放入 2×2/3×3 网格（按配方形状/无序配方分配），等待服务端计算结果、验证材料放置后取走产物；每次合成后清理网格余料并归还物品栏；点击失败会清理并重试。
+- 开始前无可用配方、材料不足或缺少/够不到合成台时抛出明确错误（如 `No crafting recipe found for '...'`、`Crafting '...' requires a nearby crafting table (within 8 blocks)`、`Not enough ingredients to craft '...'`）；合成过程中材料耗尽或连续失败则停止并返回已合成数量。
+- 2×2 合成使用玩家自身 handler（若当前是容器界面会先关闭）；3×3 会打开工作台并替换当前界面，结束后关闭脚本打开的合成台界面。
+
+## 9. `modules` — 模块管理与借用
+
+### 9.1 查询与管理
+
+| 调用 | 说明 |
+|---|---|
+| `modules.get(name)` / `modules.find(query)` | 返回 `ModuleValue` / 匹配的 `ModuleValue[]`；`name` 可用模块名（如 `"auto-clicker"`）、脚本模块名（`"script:<id>"`）、脚本 ID/文件名或标题（不区分大小写）；未知模块报错并列出可用名称 |
+| `modules.exists(name)`、`modules.list(category?)`（别名 `all`）、`modules.byCategory(category)` | 是否存在 / 所有模块（可按分类名过滤，如 `"Scripts"`、`"Player"`，按模块名排序）/ 某分类模块列表 |
+| `modules.active(name)`（别名 `isActive`） / `modules.toggle(name)` | 模块当前是否激活（被当前脚本借用的模块返回 true）/ 切换激活状态（被借用的模块会报错） |
+| `modules.activate(name)` / `modules.deactivate(name)` | 激活/取消激活其他模块，返回其激活状态；对已激活模块不重复切换；对脚本模块会启动/停止其运行时 |
+| `modules.getSetting(name, setting)`（别名 `getParam`） / `modules.getRawSetting(name, setting)`（别名 `getRawParam`） | 读取设置**当前生效值**（借用期间返回覆盖值）/ 读取真实存储值（忽略借用覆盖） |
+| `modules.setSetting(name, setting, value)` / `modules.set(...)`（别名 `setParam`） | 设置参数/设置（类型/范围校验；模块被借用时禁止，需先 `detach`；返回设置后的生效值） |
+| `modules.run(name, overrides?)` | 让模块执行一次 tick 级逻辑（一次性借用，不改变激活状态），结束后恢复设置并清理按键/进行中状态；不支持脚本模块 |
+| `modules.attach(name, overrides?)`、`modules.detach(name)`、`modules.detachAll()` | 持续借用模块（§9.2） / 解除本脚本对某模块或全部模块的借用（脚本结束时也会自动执行） |
+
+`ModuleValue` 成员：`name`、`title`、`description`、`category`、`active`（可写：`m.active = true/false`）、`borrowed`、`script`、`scriptId`、`file`、`running`、`settings`/`settingNames`/`params`、`get(setting)`/`getParam(setting)`、`getRaw(setting)`、`set(setting, value)`、`has(setting)`、`activate()`、`deactivate()`、`toggle()`、`run(overrides?)`、`attach(overrides?)`、`detach()`、`info/warn/error(msg)`。
+
+### 9.2 借用（Borrow）语义
+
+`modules.attach(moduleName, overrides)` 让脚本持续执行另一个模块的功能，同时不改变该模块的真实激活状态与真实设置：
+
+1. 首次 attach 时记录模块原本是否激活，并对其所有设置做完整快照，再合并 `overrides`；借用期间模块内所有 `Setting.get()` 读取这份临时值（`getRaw` 仍可查看真实值）。
+2. 若原本未激活：将模块订阅到事件总线（不修改真实 `active` 字段），调用 `onActivate()`；`modules.active(name)` 与 `m.active` 因借用返回 true。若原本已激活：保持其正常订阅，不重复 `onActivate`，只应用覆盖值。
+3. 借用期间模块的 `@EventHandler` 正常运行，并按 `overrides` 工作。对借用中的模块调用 `m.set(...)`/`modules.setSetting` 会报错；`m.active = false`、`m.toggle()`、`activate/deactivate` 也会被阻止。其他脚本尝试 attach 同一模块会报 `already attached by another script`。
+4. `modules.detach(name)` / `modules.detachAll()` / 脚本结束 / 取消 / 死亡 / 断线时：若原本未激活，取消订阅并调用 `onDeactivate()`；若原本已激活，恢复原订阅。覆盖设置全部清除，真实 `active` 与真实设置保持不变。
+5. 借用会真实执行模块逻辑并可能触发其副作用（如 AutoEat 的 `pause-auras`/`pause-baritone`）；应在 overrides 中显式关闭不需要的副作用（示例脚本传入 `"pause-auras": false, "pause-baritone": false`）。借用期间模块的 tick 会照常运行，不要同时再手动 `run`；`attach`/`run` 只支持内置模块，不能借用脚本模块。
+
+`modules.run` 为一次性执行：若模块原本未激活，会临时走 `onActivate()` → 执行一次 handler → `onDeactivate()` 清理；若原本已激活，会临时退订事件总线避免重复 tick，执行后重新订阅；不改变真实 `active` 字段。
+
+## 10. `self`、`params`、`chat`、`log`、`cache`
+
+### 10.1 `self`
+
+脚本元数据块 `script "<标题>" { ... }` 允许字段：`description`（简短摘要）、`details`（可选的长纯文本说明，供设置页的 `What does it do?` 详情页使用，`\n\n` 分段，无 Markdown；未声明时详情页回退 `description`）、`author`、`version`。未知或重复字段报错。
+
+| 成员/调用 | 说明 |
+|---|---|
+| `self.name` / `self.id` / `self.scriptId` | 模块名（`script:<id>`）/ 脚本 ID（文件名去 `.mcs`） |
+| `self.title` / `self.description` / `self.file`、`self.params` | 元数据标题、摘要、文件名；参数命名空间（同全局 `params`） |
+| `self.active` / `self.running`、`self.module` | 运行中恒为 true；当前脚本模块的 `ModuleValue`（`script=true`） |
+| `self.info(msg)` / `self.warn(msg)` / `self.error(msg)` | 以脚本标题为前缀发聊天消息（灰/黄/红） |
+| `self.disable()` / `self.stop()` | 安静停止当前脚本并取消激活；后续语句不执行，`finally` 仍执行 |
+| `self.getParam(name)` / `self.setParam(name, value)` / `self.paramNames()` | 读写参数；`setParam` 校验类型/范围并持久化 |
+
+### 10.2 `params`
+
+- 脚本顶部用 `param` 声明；运行时 `params.<name>` 或 `params["name"]` 读取；写入 `params.<name> = value` 会立即校验类型/范围并修改对应 Meteor 设置（持久化）。
+- 支持类型：`int`、`double`、`bool`、`string`、`blockPos`、`vec3`、`item`、`itemList`、`blockList`、`stringList`；自动生成设置控件并持久化。参数设置也可从模块设置页修改；脚本读到当前设置值。非法默认值/范围在导入时显示错误，不会注册模块。
+
+### 10.3 `chat`、`log` 与 `cache`
+
+- `chat.info(msg)` / `chat.warn(msg)` / `chat.error(msg)`（`warning`/`err` 为别名）：聊天栏消息，前缀为脚本标题；`chat.send(msg)`（别名 `say`）发送玩家聊天；`chat.command(cmd)`（别名 `cmd`）发送命令（自动去掉前导 `/`）。
+- `log.info/warn/error/debug(...)`：写入客户端日志/控制台，前缀 `[Script: 标题]`，多个参数以空格连接。
+- `cache`：按脚本 ID 命名空间隔离的**字符串**键值缓存。`get(key)`（别名 `read`）、`set(key, value)`（别名 `write`；`value` 为 null 时删除）、`delete(key)`（别名 `remove`，返回是否删除）、`has(key)`、`keys()`、`clear()`。仅存于客户端内存：同一客户端会话内跨脚本停用/重新激活保留，客户端重启/退出后清空，不写磁盘；需要跨重启持久化时使用 `os.writeFile`/`os.readFile`。
+
+## 11. `os`、`http`、`json`、`items`
+
+### 11.1 `os`
+
+`os` 下所有成员都是函数，必须带括号调用（如 `os.gameDir()`、`os.time()`）。相对路径以客户端 gameDir 为基准。
+
+| 调用 | 说明 |
+|---|---|
+| `os.time()` / `os.now()` / `os.timeNanos()`、`os.sleep(ms)` | 当前 Unix 毫秒时间戳 / `System.nanoTime()`；睡眠（可取消） |
+| `os.env(name)` / `os.getenv(name)` | 环境变量，不存在返回 null |
+| `os.cwd()` / `os.gameDir()`、`os.home()`、`os.platform()` / `os.osName()` | 客户端 gameDir 绝对路径（相对路径解析基准）/ 用户 home / 操作系统名 |
+| `os.exists(path)` / `os.isFile(path)` / `os.isDir(path)`、`os.listDir(path)` | 路径存在/类型判断；列出目录项名称 |
+| `os.readFile(path)` | 读取 UTF-8 文本；不存在或文件过大报错 |
+| `os.writeFile(path, text)` / `os.appendFile(path, text)`、`os.mkdirs(path)` / `os.delete(path)`（别名 `remove`） | 写入/追加 UTF-8（自动创建父目录）；创建目录 / 删除文件或空目录（返回 bool） |
+| `os.exec(command, timeoutMs?)`（别名 `shell`） | 通过 `/bin/sh -c` 执行命令，工作目录为 gameDir；`timeoutMs` 默认 30000。返回 `{ exitCode, stdout, stderr, timedOut }`；超时强制结束并置 `timedOut=true`、`exitCode=-1` |
+
+> `os.exec`、文件读写与 `http` 的能力等同于客户端进程权限，**没有沙箱**；只运行可信脚本。`os.exec` 会阻塞脚本线程，不阻塞客户端。
+
+### 11.2 `http`
+
+| 调用 | 说明 |
+|---|---|
+| `http.get(url, opts?)` | GET 请求；`opts`：`headers`（映射）、`proxy`（代理 URL 字符串）、`timeoutMs`（默认 15000，限制在 100..600000） |
+| `http.post(url, body?, opts?)` | POST；`body` 为字符串或映射/列表（映射/列表自动序列化为 JSON 并设置 `Content-Type: application/json`）；`opts` 同上 |
+| `http.request(method, url, body?, opts?)` | 通用请求；3 号参数可为 `opts`（其中可含 `body`/`json`）或请求体，4 号参数为 `opts`。`opts`：`headers`、`body`、`json`、`proxy`、`timeoutMs` |
+| `http.download(url, path, opts?)` | 下载响应并写入 UTF-8 文本文件；非 2xx 状态报错 |
+
+- 网络请求在脚本线程阻塞，可被取消；代理需显式传入 `proxy` 或通过 JVM 系统属性配置。
+- 返回 `HttpResponse` 值：`status`/`statusCode`、`ok`/`success`（2xx）、`body`/`text`、`headers`（映射，键小写）、`json()`（解析响应体为脚本值；非 JSON 报错）。
+
+### 11.3 `json` 与 `items`
+
+- `json.parse(text)` → 脚本值（映射、列表、数字、字符串、bool、null；整数/浮点规则同语言）；`json.stringify(value, pretty?)` → 字符串（`pretty` 为 true 时缩进；不支持循环引用）。
+- `items.exists(id)`：是否为已注册物品；`items.id(id)`/`items.normalize(id)`：规范化为 `minecraft:xxx`（未知物品报错）；`items.name(id)`：显示名；`items.maxCount(id)`：最大堆叠数；`items.maxDurability(id)`：最大耐久（无耐久物品为 0）。
+
+## 12. 错误处理与常见错误
+
+### 12.1 错误、`throw` 与取消
+
+```mcs
+let chest = null;
+try {
+    chest = container.open(params.pos1, { timeoutTicks: 80 });
+    if (chest.count("minecraft:string") > 0) chest.take("minecraft:string");
+} catch (e) {
+    fail("Loot failed: " + e);
+} finally {
+    if (chest != null) chest.close();
+}
+```
+
+- `fail(msg)`、`assert(cond, msg?)`、宿主错误与 `throw expr` 都会产生运行时错误，可由 `try/catch` 捕获：`catch (e)` 中 `e` 为错误消息字符串（`throw expr` 保留原值）；`fail`/`assert` 同样可被捕获。
+- **取消**（`self.disable()`/`self.stop()`、手动停用、死亡、断线、`#stop`）不会被 `try/catch` 捕获；`finally` 仍会执行。若 `finally` 中继续调用阻塞 API，可能再次被取消。
+- 未捕获错误的聊天/日志格式：`[脚本标题] <message>`，随后跟随调用栈行（如 `at fn() file.mcs:line:col`、`at <top-level> file.mcs:line:col`）；导入库中的错误会映射回原库文件名与行号。错误不会让客户端崩溃；`os.exec`/文件/网络等宿主错误也以脚本错误形式抛出。
+
+### 12.2 常见错误文案
+
+- `Block at ... is out of reach (move closer; reach ...)`：超出可达距离；先靠近或调整 `reach`（≤6.0）。
+- `Chunk at ... is not loaded`：区块未加载；先 `waitChunk` 或移动。
+- `Refusing to mine ...: removing it could release an adjacent fluid.`：流体安全拒绝（§4.6）；改用安全位置或跳过。
+- `Refusing to mine ...: required tool is not in the main hand.` / `... is no longer in the main hand.`：主手不满足工具约束；切换工具或重试剩余方块。
+- `Unknown module 'x'` / `Module 'x' has no setting 'y' (available: ...)` / `Module 'x' is currently borrowed by a script; detach it before changing its settings`：模块或设置名无法解析，或借用中的模块禁止修改；用 `modules.list()`/`settings` 查看，修改前先 `detach`。
+- `Unknown member 'x' on ... (available: ...)` / `A container screen is open...` / `Player died.`：成员名错误；开着非玩家容器时调用了 `inv.*`/2×2 合成（先关闭或改用 `container.*`）；玩家死亡自动中止。
+
+### 12.3 使用注意
+
+- 所有交互都要验证结果；机器判断请读方块/物品/位置状态，不要依赖聊天栏反馈。`world.findBlocks` 扫描体积上限 1,000,000、`surfaceSand` 列数上限 262,144，请限制搜索范围；连续挖大量方块用 `world.mineBatch`，不要逐块 `world.mine`。
+- 参数修改不会热重载运行中的脚本，库文件编辑后需 Refresh；`os.exec`、文件写入与 `http` 可影响本机/网络，只运行可信脚本；循环/函数/API 调用都会检查取消，应使用 `sleep` 并避免无限循环或大量内存分配。
+- 合成仅支持工作台配方；容器仅支持 §7 所列类型；`modules.run` 仅执行一次 tick 级逻辑；`async/await` 无并发。

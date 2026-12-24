@@ -1,0 +1,2801 @@
+// Desert Sand Collector: an infinite sand-gathering script for desert biomes using an
+// Efficiency V diamond/netherite shovel.
+//
+//  * Activation checks: player in a desert biome, seed-based 1.20.1 desert map agrees, and an
+//    Efficiency V diamond/netherite shovel with at least `minDurability` remaining durability is
+//    in the inventory (it is selected once here). Mining stops when durability goes just below
+//    `minDurability` (at `minDurability - 1`) and never goes lower; the crossing block is allowed.
+//  * Configuration: set `worldSeed` (and `desertY` = 256 or 316), `depositPos` and
+//    `containerBlocks` for your world and storage area. The defaults for worldSeed/depositPos are
+//    placeholders.
+//  * Search: roams unchecked cells of the connected desert region (seed-based multi-noise map,
+//    equivalent to the vanilla 1.20.1 biome lookup), scans loaded surface sand, always prefers
+//    the NEAREST sand cluster (larger clusters only break ties), and enters the mining phase as
+//    soon as any eligible surface sand block is within reach - including while walking past sand
+//    (Baritone paths stop early when reachable sand appears). It approaches a sand column at its
+//    side/base instead of its top.
+//  * Mining: completely stationary. Clears reachable surface sand highest-layer first with a
+//    pipelined batch miner, keeps the block(s) under the player for a dedicated foot-column
+//    descent, handles falling sand while it is still an entity (ignores it and mines other blocks;
+//    waits for it only when nothing else remains), and never descends into caves/void. Only
+//    eligible (surface, on-ground, not-in-a-cave) sand is mined: underground player positions are
+//    climbed out of first.
+//  * Descent lower bound: after clearing other reachable sand, a foot descent run goes down at
+//    least 3 blocks (or until non-sand/unsafe/void) before reachable other sand at or above the
+//    last mined block may pause it and start a clearing round again. The foot column is mined in
+//    top-down batches of up to 3 contiguous safe blocks (vertical interval 0), then the player
+//    falls once per batch.
+//  * Durability threshold: mining stops just below `minDurability` (at `minDurability - 1`) and
+//    never goes lower; the block that crosses the threshold is allowed. Before each mining call
+//    the script reads the held shovel's durability once and mines at most the worst-case-safe
+//    count `durability - (minDurability - 1)`: even if every block costs 1 durability, it can only
+//    reach minDurability - 1. If the whole batch fits, all of it is mined; otherwise only that
+//    safe chunk is mined, the next call re-reads durability once and keeps using the same shovel
+//    while it is still above the threshold. Unbreaking is handled by repeating chunks (expected
+//    total blocks = (durability - (minDurability - 1)) * (Unbreaking + 1)); durability is read
+//    once per safe chunk, never after every block. When durability reaches minDurability - 1, the
+//    next mining call switches to a spare shovel with Efficiency V and at least minDurability
+//    remaining durability, or fails with a clear message if none exists. The host refuses to
+//    start a block when remaining durability is already below minDurability, as a second line of
+//    defence.
+//  * Collection: greedy pickup - each step heads to the currently nearest sand drop within
+//    collectRadius (farther drops are ignored). Cave/deep-underground drops are ignored. Easy
+//    ground drops (small y difference and a walkable surface route whose detour from the straight
+//    line is within the route limits) are collected on foot: direct walking for short distances,
+//    Baritone for longer ones. Other ground drops are fetched with a straight-line Air-Jump
+//    pickup flight when useAirJump is on: cruise above terrain/drop Y (only jumping when needed),
+//    align to the drop block centre, descend, and either make one landing Air Jump or land
+//    directly with No Fall; then dig down the sand column if the drop is still covered, retrying
+//    adjacent XZ positions (moving by digging adjacent sand on retries). Give up after
+//    pickupGiveUpAttempts target positions unless the drop moves to an untried xyz. Per-entity
+//    attempt state is kept in the script's cache across deactivations.
+//  * Containers: when the inventory is full, error if no sand, otherwise go to depositPos and
+//    walk to every container whose block type is selected in containerBlocks (Meteor block
+//    selector; default: chests, trapped chests, barrels and all shulker boxes), filling each
+//    until it can accept no more sand. A normal "containers full" stop only happens after every
+//    selected container has been opened and verified to have no room for sand; unopened/unfilled
+//    containers are reported, and containers that are unselected or outside depositRadius are
+//    listed as skipped.
+//  * Cave safety: drops that fell into caves/under overhangs or deep shafts/ravines are ignored,
+//    Air Jump is never used to move downward, Baritone movement refuses to start while underground
+//    and aborts as soon as it enters a cave, and escape first walks to the nearest reachable
+//    open-sky exit (roof edge/overhang/cave mouth) or rim. If no exit can be reached, the script
+//    fails instead of roaming deeper into the cave.
+//  * Air Jump: fast burst climbing. Rapid air jumps until shortly before the server's
+//    consecutive-floating kick threshold, then stop jumping for long enough to produce falling
+//    packets (which reset the counter), then resume. This allows unlimited ascent; it is used for
+//    pit/cave escape and during roaming/approach: when a target is higher than the player or
+//    Baritone stalls/fails on a ledge, the script Air-Jumps there instead of relying only on
+//    walking and Baritone's normal 1-block jump.
+//  * Tool safety: the Efficiency V shovel is re-checked at the start of every mining phase and
+//    before every batch/foot block. If the player selected another slot/item or the shovel broke,
+//    the batch stops immediately (host-side tool check), a valid spare shovel is selected, or the
+//    script fails instead of mining bare-handed.
+//  * Normal roaming has NO timeout anywhere/at any stage: it only stops on arrival, cave/
+//    underground abort, or after lingering near the same spot for a long time. In that case the
+//    script applies position corrections (escape overhead/corner, jump + side/back step, Air
+//    Jump) and fails with a clear "Stuck while roaming" error if the player still barely moves.
+//    After a speed-disable oscillation recovers, the configured `speed` is restored for the rest
+//    of the movement; edge oscillation jumps once and continues forward along the ORIGINAL route
+//    direction (Baritone keeps its forward input; direct walk keeps steering at the target).
+//  * Non-network mining failures: a block whose mining does not complete (server rejected /
+//    briefly out of reach / protected; NOT a network failure) is retried a couple of times, then
+//    skipped for a short while; the script never aborts for it. Network/runtime cancellation still
+//    stops the script.
+//  * Baritone constraints: scripts (all scripts, not just this one) obey Baritone's chat control:
+//    #stop/#cancel stop running scripts; #pause pauses them (timeouts frozen) and #resume resumes
+//    them. Pause state is polled from Baritone, so pauses from other sources are honored too.
+//  * Cache: checked search cells per connected desert region, with a lifetime counted in script
+//    deactivations and refreshed by any region update; local file or in-memory (persistCache).
+//  * Tunable pacing: mineInterval, pickupInterval, stageInterval and operationInterval default
+//    to 0 (as fast as the game allows) and can be raised if a server/connection needs breathing
+//    room. Only game-required waits (block confirmation, landing, item pickup) remain.
+//  * `speed` applies on the ground (roaming/approach/deposit/direct walking) and in the air
+//    (Air-Jump pickup flight/roam/escape) via the same Meteor-Speed-style blocks/second velocity,
+//    applied after the Speed module; Air-Jump tasks work even when Meteor's Speed module is
+//    enabled. Vertical digging (foot-descent batches, drop-column dig, adjacent dig) uses interval
+//    0; container deposit clicks all matching stacks within the same tick.
+//
+// Only overworld 1.20.1 surface biomes are supported; seed must be supplied (the client does not
+// receive the raw server seed).
+
+script "Desert Sand Collector" {
+    description: "Automatically farms surface sand in a 1.20.1 desert: searches with Air Jump and Baritone, mines fast sand batches, collects drops on foot or by Air Jump, and fills selected containers.";
+    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster.\n\nRequirements: overworld desert biome, a valid worldSeed and desertY (256 or 316 for 1.20.1), an Efficiency V diamond or netherite shovel with at least minDurability remaining durability in the inventory, and free inventory slots or selected containers. Configure worldSeed, desertY, depositPos and containerBlocks for your world and storage area before starting; the default worldSeed and depositPos are placeholders. containerBlocks selects which containers are filled; the default is chests, trapped chests, barrels and all shulker boxes.\n\nRoaming and pathing: normal roaming has no timeout. The script walks, uses Baritone, and uses Air Jump for ledges, high sand columns and fallbacks. If the player lingers near the same spot for a long time, it tries position corrections (escaping an overhead corner, jumping and stepping to the side or back, or Air Jump); only if the player is still stuck after two corrections does it stop with a Stuck while roaming error. The speed parameter in blocks per second applies on the ground and in the air; after a temporary speed reduction at a block edge it restores the configured speed once movement recovers. Edge oscillation jumps once and continues along the original route direction.\n\nMining and durability threshold: the script clears reachable surface sand in top-down batches, then digs a foot column of at least three blocks per descent run, in batches of up to three blocks with zero extra delay. Fluid-unsafe, cave and void situations stop the descent. Mining stops just below minDurability (at minDurability - 1) and never goes lower; the block that crosses the threshold is allowed. Before each mining call the script reads the held shovel's durability once and mines at most the worst-case-safe count durability - (minDurability - 1): even if every block costs 1 durability, it cannot go below minDurability - 1. If the whole batch fits, all of it is mined; otherwise only that safe chunk is mined and the next call re-reads durability once and continues with the same shovel while it is still above the threshold. Unbreaking (random 1/(Unbreaking + 1) durability loss per block) extends how many chunks are needed, and the shovel ends at minDurability - 1 instead of overshooting; durability is read once per safe chunk, never after every block. When the threshold is reached, the script switches to a spare shovel (Efficiency V, at least minDurability remaining) or fails with a clear message if none exists. Blocks whose mining does not complete because of server rejection, protection or a brief reach issue, but not a network failure, are ignored and retried later instead of stopping the script. The active shovel is re-checked before every phase and batch; it never mines bare-handed. Note: with minDurability=1 the crossing point is 0, so the final block can break the tool before the next switch/failure.\n\nDrop pickup: cave and deep underground drops are ignored. A ground drop with a small y difference and a short walkable route (walkable surface route detour at most 1.6 times the straight line, y difference at most 1.5) is collected on foot, using direct walking for short distances and Baritone for longer ones. Other ground drops use Air Jump straight-line flight: cruise above terrain and the drop y, align to the block centre, then land with one landing Air Jump or directly with No Fall. If the drop is still not picked, the script digs the sand column down, retries adjacent XZ positions, and gives up after the configured attempts unless the drop moves to an untried position. The No Fall option temporarily enables Meteor No Fall when needed.\n\nContainers: when the inventory is full, the script walks to every selected container within depositRadius and fills each one with zero-interval shift-click batches, verifying that every selected container is actually full before a normal stop. Unselected or out-of-radius containers are reported and skipped.\n\nAutoEat: keep AutoEat pause-baritone enabled, which is the default. AutoEat pauses Baritone and the script whenever a script is running, even during stationary mining, and resumes after eating; this prevents shovel and food slot conflicts.\n\nControls and limits: the script obeys Baritone #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface route approximation, not Baritone's exact planner. Air Jump flight is straight-line and only lifts when blocked near the cruise height. Drop pickup gives up when a drop stays trapped in an unreachable gap; digging down for a covered drop may fail if the item is ejected by the falling sand. Strict anti-cheat servers may reject speed or Air Jump. The script changes client-side state only; use it only where automation is allowed.";
+    author: "Astrageldon114";
+    version: "3.0";
+}
+
+param worldSeed: string = "0" "World seed as a decimal 64-bit signed integer (Overworld 1.20.1 seed; the client does not receive the raw server seed). Set this to your world seed before starting; the default 0 is a placeholder.";
+param desertY: int = 256 "Y used to sample the seed-based surface biome (use 256 or 316 for 1.20.1; do not use 64)." range 64..316;
+param connectDistance: int = 64 "Desert cells separated by gaps up to this many blocks are treated as one connected desert region." range 0..512;
+param regionCellSize: int = 32 "Coarse grid cell size in blocks for the desert region map and checked-area cache." range 8..128;
+param maxRegionCells: int = 4000 "Maximum coarse cells to flood-fill for the current desert region." range 100..20000;
+param reachLimit: double = 6.0 "Player cap on mining reach; effective reach is min(server max 6.0, reachLimit)." range 2.0..6.0;
+param minDurability: int = 1 "Durability threshold: mining stops just below this value (at minDurability - 1) and never goes lower. Before each batch the script reads the held durability once and mines at most the worst-case-safe count that can take it to minDurability - 1 even if every block costs 1 durability; Unbreaking is handled by re-reading once per safe chunk until the threshold is actually reached, then switching to a spare shovel. It does not read durability after every block." range 1..2000;
+param scanRadius: int = 64 "Radius around the player scanned for surface sand while searching." range 16..128;
+param collectRadius: int = 24 "Only sand drops within this distance are collected; farther drops are ignored." range 4..64;
+param depositPos: blockPos = [0, 64, 0] "Block position to move to when depositing sand; selected containers within depositRadius are used. Set this to your storage position; the default [0, 64, 0] is a placeholder.";
+param depositRadius: int = 8 "Radius around depositPos used to find selected container blocks." range 2..24;
+param containerBlocks: blockList = ["minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel", "minecraft:shulker_box", "minecraft:white_shulker_box", "minecraft:orange_shulker_box", "minecraft:magenta_shulker_box", "minecraft:light_blue_shulker_box", "minecraft:yellow_shulker_box", "minecraft:lime_shulker_box", "minecraft:pink_shulker_box", "minecraft:gray_shulker_box", "minecraft:light_gray_shulker_box", "minecraft:cyan_shulker_box", "minecraft:purple_shulker_box", "minecraft:blue_shulker_box", "minecraft:brown_shulker_box", "minecraft:green_shulker_box", "minecraft:red_shulker_box", "minecraft:black_shulker_box"] "Container blocks accepted for deposits, chosen with Meteor's block selector. Default: chest, trapped chest, barrel and all shulker boxes. Also selectable: hopper, dispenser, dropper." range 1..64;
+param persistCache: bool = true "true = save the checked-area cache locally under gameDir/meteor-client/scripts-cache; false = keep it in memory only (cleared on client exit).";
+param cacheLifetime: int = 5 "A desert region's cache is cleared after this many script deactivations without any update to that region." range 1..100;
+param searchTimeout: int = 1200 "Cap for recovery/local moves only (escape walks, container approach). Normal roaming (search/approach/deposit travel) has NO timeout: it stops only on arrival or when the player is truly stuck near one spot after position corrections." range 40..6000;
+param mineInterval: int = 0 "Extra ticks between mined blocks in horizontal batches (0 = fastest; the batch miner otherwise mines one block per confirmed server tick). Vertical foot-descent batches and drop-column digging always use interval 0 (no extra wait) regardless of this setting." range 0..20;
+param pickupInterval: int = 0 "Extra ticks after each pickup before moving to the next nearest drop (0 = continue immediately)." range 0..40;
+param pickupGiveUpAttempts: int = 3 "Number of target XZ positions tried for one drop before giving up (1..10). With Air Jump enabled the first try is the drop block centre, then one-block neighbours (moving via digging adjacent sand); give up unless the drop later moves to a position not among the tried xyz." range 1..10;
+param pickupGiveUpRadius: double = 1.5 "A drop counts as moved when it is farther than this from every recorded failed drop position; combined with the tried-xyz check this resets the give-up state." range 0.25..8.0;
+param speed: double = 0.0 "Optional Meteor-Speed-style movement speed (blocks/second, 0 = off; 1..20; Meteor Speed Vanilla uses 5.6 by default): applied while roaming (approach/search/deposit/direct walking) AND in the air for Air-Jump pickup flight and Air-Jump roam/escape (e.g. 12 = 0.6 blocks/tick, applied after Meteor's Speed module so it also works with Speed enabled). Not applied while mining or drop digging." range 0.0..20.0;
+param stageInterval: int = 0 "Extra ticks between phases (mining -> collection -> deposit/search; 0 = immediate)." range 0..100;
+param operationInterval: int = 0 "Extra ticks between individual operations (moves, opening/depositing containers, escape attempts; 0 = immediate)." range 0..40;
+param useAirJump: bool = true "Use fast burst Air-Jump climbing (cycles below the fly-kick threshold) to leave pits or blocked positions; avoids the flight kick. Also enables smart drop pickup: easy same-level drops with a short walkable route (Baritone-style detour vs straight line) are walked to instead of flown; blocked/high drops use straight-line Air-Jump flight and dig-down.";
+param noFall: bool = false "Use No Fall behavior during Air-Jump drop pickup: skip the pre-landing Air Jump and dig the whole reachable sand column down to the drop. If Meteor's no-fall module is already active, pickup uses No Fall regardless of this setting; enabling this option temporarily activates Meteor's no-fall during pickup and restores it afterwards.";
+param airJumpBurstTicks: int = 50 "Continuous-floating ticks per Air-Jump burst before dropping to reset the server counter (10..70; 50 leaves a wide margin below the server's ~81-tick flight kick)." range 10..70;
+param airJumpRecoverTicks: int = 10 "Ticks without jumping after a burst so falling packets reset the floating counter (6..20; the first falling packet is 6 ticks after the last jump)." range 6..20;
+param airJumpRoam: bool = true "Use Air-Jump-assisted roaming: when the next target is higher than the player or Baritone stalls/fails at a ledge, Air-Jump there instead of only walking/normal-jumping.";
+param airJumpRoamMaxDistance: int = 24 "Maximum horizontal distance for a proactive Air-Jump roam jump (longer targets use Baritone first, then Air-Jump as fallback)." range 4..64;
+param debug: bool = false "Print extra diagnostic messages to the client log.";
+
+let SAND = "minecraft:sand";
+let SERVER_MAX_REACH = 6.0;
+let SHOVELS = ["minecraft:diamond_shovel", "minecraft:netherite_shovel"];
+let CONTAINER_BLOCKS = ["minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel", "minecraft:hopper", "minecraft:dispenser", "minecraft:dropper", "minecraft:shulker_box"];
+let SHULKER_COLORS = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+let DIRS8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+let seed = 0;
+let reach = 6.0;
+let region = null;
+let regionCellSize = 32;
+let regionCells = null;
+let cacheStore = null;
+let cacheEntry = null;
+let checkedMap = null;
+let cachePath = "";
+let ignoredClusters = null;
+let minedTotal = 0;
+let collectedTotal = 0;
+let depositedTotal = 0;
+let dropStates = {};
+let tempNoFall = false;
+// Blocks whose mining did not complete (server rejection/out of reach, not a network
+// failure) are ignored for a while instead of aborting the script. Key = "x,y,z" -> expiry tick.
+let mineSkip = {};
+let MINE_SKIP_TICKS = 200;
+// Air-Jump roam stuck tracking: if the player stays near the same spot while Air-Jump
+// roaming, switch to a Baritone route (with `speed` when enabled).
+let airRoamStuckX = 0.0;
+let airRoamStuckZ = 0.0;
+let airRoamStuckTick = 0;
+let airRoamStuckTries = 0;
+// Normal-roaming stuck tracking: no hard timeout for roaming anywhere/at any stage; only a
+// long stay near the same spot (after position corrections) raises an error.
+let roamWatchX = 0.0;
+let roamWatchZ = 0.0;
+let roamWatchSince = 0;
+let roamWatchCorrections = 0;
+let ROAM_STUCK_WINDOW = 140;
+let ROAM_MAX_CORRECTIONS = 2;
+
+function logDebug(msg) {
+    if (params.debug) log.info("[debug] " + msg);
+}
+
+function minePosKey(x, y, z) {
+    return int(x) + "," + int(y) + "," + int(z);
+}
+
+function markMineSkippedXYZ(x, y, z) {
+    mineSkip[minePosKey(x, y, z)] = world.gameTime + MINE_SKIP_TICKS;
+}
+
+function mineSkippedXYZ(x, y, z) {
+    let until = mineSkip[minePosKey(x, y, z)];
+    return until != null && world.gameTime < int(until);
+}
+
+// Reachable surface sand minus blocks whose mining recently failed (temporary skip). All
+// mining/search decisions use this so an ignored block cannot trap the script in a retry loop.
+function reachableSandNow() {
+    let now = world.gameTime;
+    let out = [];
+    for (let t in world.reachableSand(reach)) {
+        let until = mineSkip[minePosKey(t.x, t.y, t.z)];
+        if (until != null && now < int(until)) continue;
+        out.add(t);
+    }
+    return out;
+}
+
+function opPause() {
+    if (int(params.operationInterval) > 0) sleep(int(params.operationInterval));
+}
+
+function stagePause() {
+    if (int(params.stageInterval) > 0) sleep(int(params.stageInterval));
+}
+
+function cellKey(gx, gz) {
+    return gx + "," + gz;
+}
+
+function cellOf(coord, size) {
+    return int(floor(coord * 1.0 / size));
+}
+
+function isShulkerBlock(id) {
+    if (id == "minecraft:shulker_box") return true;
+    if (!id.endsWith("_shulker_box")) return false;
+    for (let c in SHULKER_COLORS) {
+        if (id == "minecraft:" + c + "_shulker_box") return true;
+    }
+    return false;
+}
+
+function isAllowedContainerBlock(id) {
+    if (isShulkerBlock(id)) return true;
+    return CONTAINER_BLOCKS.contains(id);
+}
+
+function validateContainerBlocks() {
+    let list = params.containerBlocks;
+    if (list == null || list.length == 0) {
+        fail("containerBlocks is empty; select at least one container block (default: chest, trapped_chest, barrel and all shulker boxes).");
+    }
+    for (let id in list) {
+        if (!isAllowedContainerBlock(id)) {
+            fail("Invalid container block '" + id + "' in containerBlocks. Allowed: chest, trapped_chest, barrel, hopper, dispenser, dropper, and shulker boxes (all colors).");
+        }
+    }
+}
+
+function selectedContainer(id) {
+    return params.containerBlocks.contains(id);
+}
+
+function findBestShovel(minDur) {
+    let best = null;
+    let bestScore = -1;
+    for (let it in inv.slots(false)) {
+        if (!SHOVELS.contains(it.id)) continue;
+        if (it.enchantmentLevel("minecraft:efficiency") < 5) continue;
+        if (it.durability < minDur) continue;
+        let score = it.durability + (it.id == "minecraft:netherite_shovel" ? 5000 : 0);
+        if (score > bestScore) {
+            bestScore = score;
+            best = it;
+        }
+    }
+    return best;
+}
+
+function selectShovelSlot(best) {
+    let chosen = null;
+    if (best.slot < 9) {
+        if (inv.select(best.slot)) chosen = inv.heldItem();
+    } else {
+        let hotbarSlot = inv.moveToHotbar(best.slot);
+        if (hotbarSlot >= 0) chosen = inv.heldItem();
+    }
+    return chosen;
+}
+
+function isUsableShovel(item, minDur) {
+    // A shovel with durability >= minDurability may mine the block that takes it just below
+    // the threshold (to minDurability - 1); a shovel already below the threshold is not used.
+    return item != null && SHOVELS.contains(item.id) && item.enchantmentLevel("minecraft:efficiency") >= 5 && item.durability >= minDur;
+}
+
+// Ensures that a valid Efficiency V diamond/netherite shovel with at least minDurability left is
+// in the main hand (it may then mine the crossing block to minDurability - 1). Called at activation, at the start of EVERY mining phase, before every batch
+// and before every foot block. Keeps the current shovel if it still qualifies; otherwise selects
+// the best spare from the whole inventory; fails when no usable shovel remains (never mines
+// bare-handed). Slot selection is retried: a Baritone pause (AutoEat etc.) can change the held
+// slot right after we select the shovel, and host client calls are additionally deferred while
+// paused. Retrying after resume lets the switch settle instead of failing on the first mismatch.
+function ensureShovel(reason) {
+    let minDur = int(params.minDurability);
+    let wantedSlot = -1;
+    let lastDesc = "none";
+    let attempts = 0;
+    let waited = 0;
+
+    while (attempts < 16 && waited < 600) {
+        // AutoEat (and other eating helpers) force the food slot every tick while eating:
+        // AutoEat now also pauses Baritone when a script is active but not pathing, so this
+        // script is frozen (pause-aware sleep does not count wait ticks) until eating ends; this
+        // loop still yields if an eating helper holds the item without pausing (e.g. pause-baritone
+        // disabled), and client calls are deferred by the host while a Baritone pause is active.
+        if (player.usingItem) {
+            sleep(1);
+            waited++;
+            continue;
+        }
+
+        attempts++;
+        let held = inv.heldItem();
+        if (isUsableShovel(held, minDur)) {
+            logDebug("Shovel check (" + reason + "): main hand " + held.id + " durability " + held.durability + " OK.");
+            return held;
+        }
+        if (held != null) lastDesc = held.id + " durability " + held.durability;
+
+        let best = findBestShovel(minDur);
+        if (best == null) {
+            if (shovelAtThreshold(held)) {
+                log.info("Durability threshold reached on " + held.id + " (durability " + held.durability + ", minDurability=" + minDur + "); stopped just below the threshold; no spare shovel with at least " + minDur + " remaining durability to switch to.");
+            }
+            fail("Requires a diamond or netherite shovel with Efficiency V and at least " + minDur + " remaining durability in the inventory (mining stops just below minDurability=" + minDur + " and never goes below " + (minDur - 1) + "; no usable shovel left). Stopping instead of mining bare-handed.");
+        }
+        wantedSlot = best.slot;
+
+        let oldId = "none";
+        let oldDur = 0;
+        if (held != null) {
+            oldId = held.id;
+            oldDur = held.durability;
+        }
+
+        let chosen = selectShovelSlot(best);
+        if (isUsableShovel(chosen, minDur)) {
+            let retryNote = "";
+            if (attempts > 1) retryNote = " after retry " + attempts;
+            if (waited > 0) retryNote = retryNote + " (waited " + waited + " tick(s) for AutoEat/item use)";
+            log.info("Selected " + chosen.id + " (durability " + chosen.durability + ") for mining (" + reason + "; main hand was " + oldId + " durability " + oldDur + ")" + retryNote + ".");
+            return chosen;
+        }
+
+        let chosenDesc = "none";
+        if (chosen != null) chosenDesc = chosen.id + " durability " + chosen.durability;
+        logDebug("Shovel switch attempt " + attempts + " did not stick (main hand is " + chosenDesc + "); retrying after pause/slot change.");
+        // sleep is pause-aware: if Baritone is paused (e.g. AutoEat while pathing), this blocks
+        // until resume so the next attempt runs after the eating/slot changes have finished.
+        sleep(1);
+    }
+
+    let heldNow = inv.heldItem();
+    if (heldNow != null) lastDesc = heldNow.id + " durability " + heldNow.durability;
+    fail("Could not switch to the Efficiency V shovel (slot " + wantedSlot + "; main hand is " + lastDesc + " after " + attempts + " attempt(s) / " + waited + " wait tick(s); AutoEat or another module may be holding food or changing the slot; if AutoEat is eating while mining, keep its pause-baritone option enabled).");
+}
+
+// Durability budgeting. The threshold is "switch when durability goes just below
+// minDurability": the block that takes the shovel from minDurability to minDurability - 1 is
+// allowed, the shovel is never mined below minDurability - 1, and once it is at or below
+// minDurability - 1 the next mining call switches to a spare shovel (or fails if none exists).
+//
+// Unbreaking makes the actual durability loss random (1 point with probability 1/(U+1) per broken
+// block). A single fixed expected-value block count can overshoot when Unbreaking procs less
+// often than expected. Instead, each mining call reads the held durability ONCE and mines at most
+// the worst-case-safe count `durability - (minDurability - 1)`: even if every block costs 1
+// durability, durability can only reach minDurability - 1, never below. If Unbreaking procs, the
+// shovel is still above the threshold after the chunk, so the next chunk reads durability once
+// again and keeps using the same shovel until the threshold is actually reached; then ensureShovel
+// switches to a spare shovel. Unbreaking therefore extends how many chunks are needed, and the
+// final durability lands at minDurability - 1 instead of overshooting. Durability is read once per
+// safe chunk, never after every block. The host additionally refuses to start any block once the
+// remaining durability is below minDurability (see ToolSpec), as a second line of defence.
+function shovelDurabilityBudget() {
+    let held = inv.heldItem();
+    if (held == null || held.durability < 0) return 0;
+    if (held.unbreakable == true) return 1000000;
+    let minDur = int(params.minDurability);
+    let target = minDur - 1;
+    let left = int(held.durability) - target;
+    if (left <= 0) return 0;
+    return left;
+}
+
+function shovelAtThreshold(item) {
+    return item != null && SHOVELS.contains(item.id) && item.enchantmentLevel("minecraft:efficiency") >= 5 && item.durability >= 0 && item.durability < int(params.minDurability);
+}
+
+// Caps a mining batch to the worst-case-safe durability chunk (read once). If the whole batch fits
+// in the chunk, it is mined unchanged. Otherwise only the first `chunk` positions are mined now;
+// the caller loops/re-targets the rest and the next call reads durability again. Unbreaking is
+// accounted for by repeating chunks until the actual durability reaches minDurability - 1; a spare
+// shovel is selected at that point (ensureShovel), not after each chunk.
+function capBatchForDurability(batch, reason) {
+    let minDur = int(params.minDurability);
+    let held = inv.heldItem();
+    let chunk = shovelDurabilityBudget();
+    if (chunk <= 0) {
+        ensureShovel(reason + " (durability threshold)");
+        held = inv.heldItem();
+        chunk = shovelDurabilityBudget();
+        if (chunk <= 0) {
+            let d = "none";
+            if (held != null) d = held.id + " durability " + held.durability;
+            fail("Cannot mine safely: shovel " + d + " is at or below minDurability=" + minDur + " (mining stops at " + (minDur - 1) + ") and no spare shovel with at least " + minDur + " remaining durability is available.");
+        }
+    }
+    let unbreaking = 0;
+    if (held != null && held.durability >= 0) {
+        unbreaking = int(held.enchantmentLevel("minecraft:unbreaking"));
+        if (unbreaking < 0) unbreaking = 0;
+        if (unbreaking > 10) unbreaking = 10;
+    }
+    let durDesc = "none";
+    if (held != null) durDesc = held.id + " durability " + held.durability;
+    let target = minDur - 1;
+    if (batch.length <= chunk) {
+        logDebug("Durability budget (" + reason + "): " + durDesc + ", minDurability=" + minDur + " (target " + target + "), unbreaking=" + unbreaking + " -> safe chunk=" + chunk + " block(s); batch=" + batch.length + " (all blocks fit; threshold not crossed).");
+        return batch;
+    }
+    let limited = [];
+    let i = 0;
+    while (i < batch.length && i < chunk) {
+        limited.add(batch[i]);
+        i++;
+    }
+    logDebug("Durability budget (" + reason + "): " + durDesc + ", minDurability=" + minDur + " (target " + target + "), unbreaking=" + unbreaking + " -> safe chunk=" + chunk + " block(s) worst case; batch=" + batch.length + ", limiting this call to " + limited.length + " block(s) (next call re-reads durability and continues if still above the threshold).");
+    return limited;
+}
+
+// ---------------------------------------------------------------------------
+// Cache (checked cells per desert region + deactivation lifetime)
+// ---------------------------------------------------------------------------
+
+function cacheFile() {
+    return os.gameDir() + "/meteor-client/scripts-cache/desert_sand_collector.json";
+}
+
+function loadCache() {
+    let raw = null;
+    cachePath = cacheFile();
+    if (params.persistCache) {
+        if (os.exists(cachePath)) {
+            try {
+                raw = os.readFile(cachePath);
+            } catch (e) {
+                log.warn("Could not read cache file " + cachePath + ": " + e);
+            }
+        }
+    } else {
+        raw = cache.get("desert_cache");
+    }
+
+    cacheStore = null;
+    if (raw != null && raw != "") {
+        try {
+            let parsed = json.parse(raw);
+            if (parsed != null && parsed.regions != null) cacheStore = parsed;
+        } catch (e) {
+            log.warn("Ignoring unreadable desert cache: " + e);
+        }
+    }
+    if (cacheStore == null) cacheStore = { version: 1, regions: {} };
+    if (cacheStore.regions == null) cacheStore.regions = {};
+}
+
+function saveCache() {
+    let text = json.stringify(cacheStore, false);
+    if (params.persistCache) {
+        try {
+            os.mkdirs(os.gameDir() + "/meteor-client/scripts-cache");
+            os.writeFile(cachePath, text);
+        } catch (e) {
+            fail("Could not write cache file " + cachePath + ": " + e);
+        }
+    } else {
+        cache.set("desert_cache", text);
+    }
+}
+
+function initCache(regionKey) {
+    loadCache();
+    let entries = cacheStore.regions;
+    let ks = entries.keys();
+    // Every activation follows one deactivation: age all cached regions, then drop expired ones.
+    for (let k in ks) {
+        let e = entries[k];
+        let life = 0;
+        if (e.lifetime != null) life = int(e.lifetime);
+        life = life + 1;
+        e.lifetime = life;
+        if (life >= int(params.cacheLifetime)) {
+            log.info("Clearing desert cache for region " + k + " after " + life + " deactivations without updates.");
+            entries.remove(k);
+        }
+    }
+    cacheEntry = entries[regionKey];
+    if (cacheEntry == null) {
+        cacheEntry = { lifetime: 0, checked: [] };
+        entries[regionKey] = cacheEntry;
+        logDebug("Created cache entry for region " + regionKey + ".");
+    }
+    if (cacheEntry.checked == null) cacheEntry.checked = [];
+    if (cacheEntry.lifetime == null) cacheEntry.lifetime = 0;
+    checkedMap = {};
+    for (let c in cacheEntry.checked) checkedMap[c] = true;
+    saveCache();
+    logDebug("Cache: region=" + regionKey + " checked=" + cacheEntry.checked.length + " lifetime=" + cacheEntry.lifetime + " storage=" + (params.persistCache ? cachePath : "memory"));
+}
+
+function markCoveredCells(px, pz) {
+    let size = regionCellSize;
+    let radius = int(params.scanRadius) - size;
+    if (radius < 0) radius = 0;
+    let changed = false;
+    for (let pair in region.cells) {
+        let gx = int(pair[0]);
+        let gz = int(pair[1]);
+        let cx = gx * size + size * 0.5;
+        let cz = gz * size + size * 0.5;
+        let dx = cx - (px + 0.5);
+        let dz = cz - (pz + 0.5);
+        if (dx * dx + dz * dz <= radius * radius) {
+            let k = cellKey(gx, gz);
+            if (checkedMap[k] == null) {
+                checkedMap[k] = true;
+                cacheEntry.checked.add(k);
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+function nextSearchCell() {
+    let px = player.x;
+    let pz = player.z;
+    let best = null;
+    let bestD = 999999999999.0;
+    for (let pair in region.cells) {
+        let gx = int(pair[0]);
+        let gz = int(pair[1]);
+        if (checkedMap[cellKey(gx, gz)] != null) continue;
+        let cx = gx * regionCellSize + int(regionCellSize * 0.5);
+        let cz = gz * regionCellSize + int(regionCellSize * 0.5);
+        let dx = cx + 0.5 - px;
+        let dz = cz + 0.5 - pz;
+        let d = dx * dx + dz * dz;
+        if (d < bestD) {
+            bestD = d;
+            best = [gx, gz, cx, cz];
+        }
+    }
+    return best;
+}
+
+function resetRegionChecked() {
+    cacheEntry.checked = [];
+    checkedMap = {};
+    cacheEntry.lifetime = 0;
+    saveCache();
+    log.info("All cells of desert region " + region.key + " were checked; starting a new sweep.");
+}
+
+// ---------------------------------------------------------------------------
+// Terrain / sand discovery / escape targeting
+// ---------------------------------------------------------------------------
+
+function underFalling(falling, t) {
+    for (let f in falling) {
+        if (f.removed) continue;
+        let fp = f.blockPos;
+        if (fp.x == t.x && fp.z == t.z && fp.y > t.y) return true;
+    }
+    return false;
+}
+
+function waitOnGround(maxTicks) {
+    for (let i = 0; i < maxTicks; i++) {
+        if (player.onGround) return true;
+        sleep(1);
+    }
+    return player.onGround;
+}
+
+function escapeToSurface(info) {
+    if (!params.useAirJump) {
+        log.warn("Air Jump escape is disabled (useAirJump=false).");
+        return false;
+    }
+    if (info == null) info = world.escapeInfo();
+    if (info.target == null) {
+        log.warn("No climbable rim found within " + info.maxRadius + " blocks.");
+        return false;
+    }
+    if (info.ceilingBlocked) {
+        log.warn("Overhead is blocked by solid blocks (cave/overhang); cannot Air-Jump straight up to the rim at (" + info.target[0] + ", " + info.target[1] + ", " + info.target[2] + ").");
+        return false;
+    }
+
+    let target = info.target;
+    let climb = info.climb;
+    let timeout = max(300, int(climb * 15) + 150);
+    if (timeout > 2400) timeout = 2400;
+    log.info("Air Jump escape: from (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ") to rim (" + target[0] + "," + target[1] + "," + target[2] + "), dist=" + info.targetDistance + ", climb=" + climb + ", timeout=" + timeout + ", burst=" + params.airJumpBurstTicks + ", recover=" + params.airJumpRecoverTicks + ".");
+
+    let ok = player.airJumpTo([target[0] + 0.5, target[1], target[2] + 0.5], {
+        jumpTicks: 1,
+        burstTicks: int(params.airJumpBurstTicks),
+        recoverTicks: int(params.airJumpRecoverTicks),
+        speed: 0.28,
+        speedBps: params.speed,
+        range: 0.8,
+        timeoutTicks: timeout,
+        requireGround: true
+    });
+    opPause();
+    if (!ok) {
+        log.warn("Air Jump escape did not reach the rim.");
+        return false;
+    }
+    waitOnGround(40);
+    return true;
+}
+
+// True when the player needs to get back to the exposed surface: either the host cannot reach
+// open sky from here (underground), or the host sees the player under a solid ceiling below the
+// local terrain top (cave entrance/tunnel/roof), or the player is in a pit.
+function isUnsafePosition(info) {
+    return info.underground || info.cave || info.pit;
+}
+
+function inCaveOrUnderground(info) {
+    return info.underground || info.cave;
+}
+
+// Escape from a pit/cave/overhang. Tries, in order: (1) burst Air Jump straight up to the
+// nearest rim when the ceiling is open; (2) walking to the nearest reachable open-sky air cell
+// (roof edge / overhang / cave mouth) — this is a same-level or gently sloped exit found by the
+// host BFS, so large roofs and cave entrances can be left on foot without Air-Jumping through a
+// ceiling; (3) walking to the nearest rim target. Escape walks pass allowUnderground=true so they
+// may start while still underground; success is only accepted after the host verifies the player
+// is no longer underground/in a pit. Returns false when no exit could be reached; the caller
+// (main) then stops instead of roaming deeper into the cave.
+function ensureSafePosition(info) {
+    if (info == null) info = world.escapeInfo();
+    if (!isUnsafePosition(info)) return true;
+
+    log.info("Escape analysis: underground=" + info.underground + ", cave=" + info.cave + ", pit=" + info.pit + ", ceilingBlocked=" + info.ceilingBlocked + ", exit=" + (info.exit == null ? "none" : ("(" + info.exit[0] + "," + info.exit[1] + "," + info.exit[2] + ")")) + ", target=" + (info.target == null ? "none" : ("(" + info.target[0] + "," + info.target[1] + "," + info.target[2] + ")")) + ".");
+
+    let walkTimeout = min(int(params.searchTimeout), 360);
+    for (let pass = 0; pass < 2; pass++) {
+        // 1. Fast burst Air Jump to the nearest rim when a straight-up path is plausible.
+        if (params.useAirJump && info.target != null && !info.ceilingBlocked) {
+            if (escapeToSurface(info)) {
+                let after = world.escapeInfo();
+                if (!isUnsafePosition(after)) return true;
+                info = after;
+            }
+        }
+
+        // 2. Walk to the nearest reachable open-sky air cell (roof/overhang edge or cave mouth).
+        if (inCaveOrUnderground(info) && info.exit != null) {
+            let ex = int(info.exit[0]);
+            let ey = int(info.exit[1]);
+            let ez = int(info.exit[2]);
+            log.info("Trying Baritone walk to open-sky exit (" + ex + "," + ey + "," + ez + ") ...");
+            opPause();
+            let exitOpts = { stallTicks: 40, allowUnderground: true };
+            if (params.speed > 0.0) exitOpts.speed = params.speed;
+            // Move to the exact exit block (range 0): a range of 2 can consider the player
+            // "already there" while still standing on the covered side of a roof/cave boundary,
+            // which would leave the cave flag true and loop uselessly.
+            if (player.moveTo([ex + 0.5, ey + 0.0, ez + 0.5], 0, walkTimeout, exitOpts)) {
+                let afterExit = world.escapeInfo();
+                if (!isUnsafePosition(afterExit)) return true;
+                info = afterExit;
+            }
+            opPause();
+            if (player.moveToXZ(ex, ez, 0, min(walkTimeout, 240), exitOpts)) {
+                let afterExit2 = world.escapeInfo();
+                if (!isUnsafePosition(afterExit2)) return true;
+                info = afterExit2;
+            }
+            info = world.escapeInfo();
+            if (!isUnsafePosition(info)) return true;
+        }
+
+        // 3. Walk/Baritone to the nearest rim target (pit, ledge, block boundary, or when no
+        //    open-sky exit cell was found). allowUnderground=true lets the walk start in a cave;
+        //    it is only accepted once verified out.
+        if (info.target != null) {
+            let tx = int(info.target[0]);
+            let tz = int(info.target[2]);
+            if (!(inCaveOrUnderground(info) && info.exit != null)) {
+                log.info("Trying Baritone walk to rim (" + tx + "," + tz + ") instead of failing Air Jump (ceilingBlocked=" + info.ceilingBlocked + ", useAirJump=" + params.useAirJump + ").");
+            }
+            opPause();
+            let escapeOpts = { stallTicks: 40, allowUnderground: true };
+            if (params.speed > 0.0) escapeOpts.speed = params.speed;
+            if (player.moveToXZ(tx, tz, 2, min(walkTimeout, 300), escapeOpts)) {
+                let afterWalk = world.escapeInfo();
+                if (!isUnsafePosition(afterWalk)) return true;
+                info = afterWalk;
+            }
+        } else if (!params.useAirJump && !inCaveOrUnderground(info)) {
+            log.warn("No climbable rim found and useAirJump=false; continuing with normal pathing.");
+            return false;
+        }
+        opPause();
+        let latest = world.escapeInfo();
+        if (!isUnsafePosition(latest)) return true;
+        info = latest;
+    }
+
+    log.warn("Escape attempts did not get the player out (underground=" + info.underground + ", cave=" + info.cave + ", pit=" + info.pit + ", exit=" + (info.exit == null ? "none" : "available") + ").");
+    return false;
+}
+
+function chooseCluster(cols, px, pz) {
+    let clusters = {};
+    let size = regionCellSize;
+
+    for (let c in cols) {
+        let gx = cellOf(c.x, size);
+        let gz = cellOf(c.z, size);
+        if (regionCells[cellKey(gx, gz)] == null) continue;
+
+        let ckx = int(floor(c.x * 1.0 / 8.0));
+        let ckz = int(floor(c.z * 1.0 / 8.0));
+        let key = ckz + "," + ckx;
+        if (ignoredClusters[key] != null) continue;
+
+        let dx = c.x + 0.5 - (px + 0.5);
+        let dz = c.z + 0.5 - (pz + 0.5);
+        let d = sqrt(dx * dx + dz * dz);
+
+        let cl = clusters[key];
+        if (cl == null) {
+            cl = { key: key, count: 0, nearest: c, nearestD: d };
+            clusters[key] = cl;
+        }
+        cl.count = cl.count + c.count;
+        if (d < cl.nearestD) {
+            cl.nearest = c;
+            cl.nearestD = d;
+        }
+    }
+
+    // Nearest cluster first; larger sand count only breaks distance ties.
+    let best = null;
+    let bestD = 999999999999.0;
+    let bestCount = -1;
+    for (let k in clusters) {
+        let cl = clusters[k];
+        if (!world.isDesert([cl.nearest.x, params.desertY, cl.nearest.z], seed)) continue;
+        if (cl.nearestD < bestD - 0.001 || (abs(cl.nearestD - bestD) <= 0.001 && cl.count > bestCount)) {
+            best = cl;
+            bestD = cl.nearestD;
+            bestCount = cl.count;
+        }
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------
+// Air-Jump-assisted roaming
+// ---------------------------------------------------------------------------
+
+function airJumpRoamEnabled() {
+    return params.useAirJump && params.airJumpRoam;
+}
+
+// Air-Jumps to the surface point at (tx, tz): target feet = surfaceY(tx,tz)+1. Used both
+// proactively when the target ground is higher than the player and as a fallback when Baritone
+// stalls/fails on a ledge, so Air Jump is actually part of roaming and not only pit escape.
+function airJumpRoamTo(tx, tz, why) {
+    if (!airJumpRoamEnabled()) return false;
+    let roamInfo = world.escapeInfo();
+    if (roamInfo.underground || roamInfo.cave || roamInfo.ceilingBlocked) return false;
+    let sy = world.surfaceY(tx, tz);
+    if (sy < 0) return false;
+    let ty = sy + 1.0;
+    let px = player.x;
+    let py = player.y;
+    let pz = player.z;
+    let dx = tx + 0.5 - px;
+    let dz = tz + 0.5 - pz;
+    let dist = sqrt(dx * dx + dz * dz);
+    let climb = ty - py;
+    // Air Jump exists to climb up/escape. Never use it to jump down into a hole, shaft or cave
+    // opening: downward entry is only done by the shallow direct drop walk, never by Air Jump.
+    if (climb < -1.0) {
+        logDebug("Air Jump roam skipped (" + why + "): target ground y=" + ty + " is below the player (" + py + "); not jumping down.");
+        return false;
+    }
+    // Air-Jump roaming has no time limit; stuck detection (3D progress) aborts genuinely
+    // stuck attempts so the script can switch to a Baritone route.
+    let timeout = 0;
+
+    // Remember where this Air-Jump roam attempt started and whether the player has been
+    // lingering near the same spot across attempts. Stuck Air-Jump roaming falls back to a
+    // Baritone route (using `speed` when set) instead of retrying Air Jump forever.
+    let roamStartX = px;
+    let roamStartZ = pz;
+    let roamStartTick = world.gameTime;
+    let anchorDx = px - airRoamStuckX;
+    let anchorDz = pz - airRoamStuckZ;
+    if (airRoamStuckTick == 0 || sqrt(anchorDx * anchorDx + anchorDz * anchorDz) > 1.5) {
+        airRoamStuckX = px;
+        airRoamStuckZ = pz;
+        airRoamStuckTick = roamStartTick;
+        airRoamStuckTries = 0;
+    }
+
+    log.info("Air Jump roam (" + why + "): from (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ") to (" + tx + "," + ty + "," + tz + "), dist=" + dist + ", climb=" + climb + ", timeout=none, speed=" + params.speed + ".");
+    let ok = player.airJumpTo([tx + 0.5, ty, tz + 0.5], {
+        jumpTicks: 1,
+        burstTicks: int(params.airJumpBurstTicks),
+        recoverTicks: int(params.airJumpRecoverTicks),
+        speed: 0.28,
+        speedBps: params.speed,
+        range: 1.0,
+        timeoutTicks: timeout,
+        requireGround: true,
+        stuckTicks: 40
+    });
+    opPause();
+    if (ok) {
+        waitOnGround(20);
+        if (player.y < ty - 0.6) {
+            logDebug("Air Jump roam ended below target (y=" + player.y + ", target=" + ty + "); treating as failed.");
+            airRoamStuckTries = airRoamStuckTries + 1;
+            ok = false;
+        } else {
+            airRoamStuckTick = 0;
+            airRoamStuckTries = 0;
+            logDebug("Air Jump roam reached (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ").");
+        }
+    } else {
+        airRoamStuckTries = airRoamStuckTries + 1;
+    }
+
+    if (!ok) {
+        let movedX = player.x - roamStartX;
+        let movedZ = player.z - roamStartZ;
+        let moved = sqrt(movedX * movedX + movedZ * movedZ);
+        let elapsed = world.gameTime - roamStartTick;
+        let lingered = 0;
+        let lingerX = player.x - airRoamStuckX;
+        let lingerZ = player.z - airRoamStuckZ;
+        if (sqrt(lingerX * lingerX + lingerZ * lingerZ) <= 1.5) lingered = world.gameTime - airRoamStuckTick;
+        // Stuck when this attempt made almost no progress for a while, or repeated Air-Jump
+        // attempts keep lingering around the same spot.
+        if ((moved < 1.5 && elapsed >= 30) || (airRoamStuckTries >= 2 && lingered >= 30)) {
+            log.info("Air Jump roam stuck (" + why + ") near (" + int(floor(player.x)) + "," + int(floor(player.z)) + ") after " + elapsed + " tick(s) this attempt / " + airRoamStuckTries + " attempt(s), moved=" + moved + " block(s); switching to Baritone route to (" + tx + "," + tz + ") (speed=" + params.speed + ", no timeout).");
+            let barOpts = roamingOpts({ stallTicks: 40 });
+            let barOk = player.moveToXZ(tx, tz, 1, 0, barOpts);
+            if (!barOk) barOk = player.moveTo([tx + 0.5, player.y, tz + 0.5], 1, 0, barOpts);
+            if (barOk) {
+                waitOnGround(20);
+                airRoamStuckTick = 0;
+                airRoamStuckTries = 0;
+                logDebug("Air Jump roam Baritone fallback reached (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ").");
+                return true;
+            }
+            log.warn("Air Jump roam stuck and the Baritone fallback route to (" + tx + "," + tz + ") also failed.");
+        }
+    }
+    return ok;
+}
+
+// Air-Jumps toward (tx,tz), stepping at most airJumpRoamMaxDistance per call. Returns true when
+// a step/target was reached.
+function airJumpToward(tx, tz, why) {
+    if (!airJumpRoamEnabled()) return false;
+    let px = player.x;
+    let pz = player.z;
+    let dx = tx + 0.5 - px;
+    let dz = tz + 0.5 - pz;
+    let dist = sqrt(dx * dx + dz * dz);
+    if (dist < 0.4) return false;
+    let maxD = int(params.airJumpRoamMaxDistance);
+    if (dist > maxD) {
+        let mx = int(floor(px + dx / dist * maxD));
+        let mz = int(floor(pz + dz / dist * maxD));
+        logDebug("Air Jump roam step toward (" + tx + "," + tz + ") at (" + mx + "," + mz + "), remaining=" + dist + ".");
+        return airJumpRoamTo(mx, mz, why + " step");
+    }
+    return airJumpRoamTo(tx, tz, why);
+}
+
+// True when the target ground is close enough and at least ~1 block above the player's feet:
+// use Air Jump proactively for this leg instead of relying on Baritone's normal jump.
+function shouldAirJumpTo(tx, tz) {
+    if (!airJumpRoamEnabled()) return false;
+    if (world.escapeInfo().ceilingBlocked) return false;
+    let sy = world.surfaceY(tx, tz);
+    if (sy < 0) return false;
+    let dx = tx + 0.5 - player.x;
+    let dz = tz + 0.5 - player.z;
+    let dist = sqrt(dx * dx + dz * dz);
+    if (dist > int(params.airJumpRoamMaxDistance)) return false;
+    let climb = (sy + 1.0) - player.y;
+    return climb >= 0.75;
+}
+
+// Speed override map for Baritone movements: only include the speed field when enabled so the
+// normal no-Speed behaviour (and older host builds without speed support) remains unchanged.
+function roamingOpts(base) {
+    if (params.speed > 0.0) base.speed = params.speed;
+    return base;
+}
+
+function directWalkSpeed() {
+    if (params.speed > 0.0) return params.speed;
+    return 5.6;
+}
+
+// ---------------------------------------------------------------------------
+// Roaming: no hard timeout; long-stuck detection with position corrections
+// ---------------------------------------------------------------------------
+
+// Reset the stuck-window anchor/time but KEEP the correction counter (used after a correction so
+// the player gets a fresh window, but further stuck time counts toward the error).
+function roamWatchReset() {
+    roamWatchX = player.x;
+    roamWatchZ = player.z;
+    roamWatchSince = world.gameTime;
+}
+
+// Full clear after arrival/progress: a fresh location starts with fresh corrections.
+function roamWatchClear() {
+    roamWatchX = player.x;
+    roamWatchZ = player.z;
+    roamWatchSince = 0;
+    roamWatchCorrections = 0;
+}
+
+function hasSolidOverheadForRoam() {
+    let pb = player.blockPos;
+    let b1 = world.block([pb.x, pb.y + 2, pb.z]);
+    let b2 = world.block([pb.x, pb.y + 3, pb.z]);
+    return (b1 != null && b1.solid) || (b2 != null && b2.solid);
+}
+
+// Picks an open adjacent column (not toward the target when possible: side/back first) so a
+// player stuck in a corner or under a low block can adjust their position.
+function roamOpenAdjacent(tx, tz) {
+    let pb = player.blockPos;
+    let tdx = (tx + 0.5) - player.x;
+    let tdz = (tz + 0.5) - player.z;
+    let tlen = sqrt(tdx * tdx + tdz * tdz);
+    if (tlen < 0.001) { tdx = 1.0; tdz = 0.0; tlen = 1.0; }
+    let best = null;
+    let bestScore = -999.0;
+    for (let d in DIRS8) {
+        let dlen = sqrt(d[0] * d[0] + d[1] * d[1]);
+        for (let step = 1; step <= 2; step++) {
+            let nx = pb.x + d[0] * step;
+            let nz = pb.z + d[1] * step;
+            let sy = world.surfaceY(nx, nz);
+            if (sy < 0) continue;
+            let fy = sy + 1.0;
+            if (abs(fy - player.y) > 1.6) continue;
+            let top = world.block([nx, sy, nz]);
+            if (top == null || top.air || top.fluid != null) continue;
+            let head1 = world.block([nx, sy + 1, nz]);
+            let head2 = world.block([nx, sy + 2, nz]);
+            if (head1 != null && head1.solid) continue;
+            if (head2 != null && head2.solid) continue;
+            // Prefer sideways/backward relative to the target direction, then a bit farther.
+            let dot = (d[0] * tdx + d[1] * tdz) / (dlen * tlen);
+            let score = (1.0 - dot) + step * 0.15;
+            if (score > bestScore) {
+                bestScore = score;
+                best = [nx, nz, fy];
+            }
+        }
+    }
+    return best;
+}
+
+function roamStepAside(tx, tz, why) {
+    let spot = roamOpenAdjacent(tx, tz);
+    if (spot == null) return false;
+    let nx = int(spot[0]);
+    let nz = int(spot[1]);
+    let ny = spot[2];
+    logDebug("Roam correction (" + why + "): stepping to open spot (" + nx + "," + ny + "," + nz + ").");
+    if (player.onGround) player.jump();
+    if (player.walkTo([nx + 0.5, ny, nz + 0.5], { range: 0.55, timeoutTicks: 50, speed: directWalkSpeed(), jump: true, stallTicks: 12 })) return true;
+    if (player.moveToXZ(nx, nz, 1, 120, roamingOpts({ stallTicks: 30 }))) return true;
+    return false;
+}
+
+function roamStuckCorrect(why, tx, tz) {
+    roamWatchCorrections = roamWatchCorrections + 1;
+    let info = world.escapeInfo();
+    let overhead = hasSolidOverheadForRoam() || info.ceilingBlocked;
+    let px = player.blockPos.x;
+    let py = player.blockPos.y;
+    let pz = player.blockPos.z;
+    log.warn("Roaming stuck near (" + px + "," + py + "," + pz + ") while heading to (" + tx + "," + tz + ") (" + why + "); correction " + roamWatchCorrections + "/" + ROAM_MAX_CORRECTIONS + ": " + (overhead ? "overhead/corner detected, adjusting position" : "jump + step to the side/back away from the edge") + ".");
+    let moved = false;
+    // 1. Stuck in a corner/under a block: escape the overhead/covered position first.
+    if (overhead || inCaveOrUnderground(info)) {
+        if (ensureSafePosition(info)) moved = true;
+    }
+    // 2. Adjust position to an open adjacent column (side/back first, never blindly forward into
+    //    the same wall). The original route direction is used again when the normal move resumes.
+    if (!moved) moved = roamStepAside(tx, tz, why);
+    // 3. Last option: Air-Jump toward the target when the sky is open.
+    if (!moved && airJumpRoamEnabled() && !info.underground && !info.ceilingBlocked) {
+        if (airJumpToward(tx, tz, "stuck correction")) moved = true;
+    }
+    if (!moved) logDebug("Roam correction did not move the player; waiting a few ticks before the next attempt.");
+    sleep(4);
+    roamWatchReset();
+    return moved;
+}
+
+// Normal roaming move to (tx,tz): NO timeout. Returns true on arrival/reachable sand; returns
+// false only when the caller must handle cave/underground escape. A move that keeps failing while
+// the player stays near the same spot triggers position corrections (corner/overhead -> adjust
+// position, else jump + side/back step, else AirJump); if the player is still stuck after all
+// corrections, the script fails with a clear "Stuck while roaming ..." error.
+function roamMoveXZ(tx, tz, rng, why, baseOpts) {
+    let opts = baseOpts;
+    if (opts == null) opts = {};
+    if (opts.stallTicks == null) opts.stallTicks = 40;
+    let guard = 0;
+    while (guard < 2000) {
+        guard++;
+        if (roamWatchSince == 0) roamWatchReset();
+        let ok = player.moveToXZ(int(tx), int(tz), rng, 0, opts);  // 0 = no timeout
+        if (ok) {
+            roamWatchClear();
+            return true;
+        }
+        let info = world.escapeInfo();
+        if (inCaveOrUnderground(info)) {
+            roamWatchClear();
+            return false;
+        }
+        let dx = player.x - roamWatchX;
+        let dz = player.z - roamWatchZ;
+        if (sqrt(dx * dx + dz * dz) > 2.0) {
+            // Real progress to a new spot: fresh stuck window and fresh correction budget.
+            roamWatchReset();
+            roamWatchCorrections = 0;
+        }
+        let stuckFor = world.gameTime - roamWatchSince;
+        if (stuckFor >= ROAM_STUCK_WINDOW) {
+            if (roamWatchCorrections < ROAM_MAX_CORRECTIONS) {
+                roamStuckCorrect(why, tx, tz);
+                continue;
+            }
+            let px = player.blockPos.x;
+            let py = player.blockPos.y;
+            let pz = player.blockPos.z;
+            fail("Stuck while roaming near (" + px + "," + py + "," + pz + "): no real progress for " + stuckFor + " tick(s) toward (" + tx + "," + tz + ") even after " + roamWatchCorrections + " position correction(s) (corner/overhead/edge adjustments). Stopping instead of waiting forever.");
+        }
+        // Alternative route: Air-Jump toward the target when outdoors (no timeout either; its own
+        // stuck handling falls back to Baritone).
+        if (airJumpRoamEnabled() && !info.underground && !info.ceilingBlocked) {
+            if (airJumpToward(tx, tz, why + " fallback")) {
+                roamWatchClear();
+                return true;
+            }
+        }
+        opPause();
+    }
+    fail("Roaming toward (" + tx + "," + tz + ") did not converge after " + guard + " attempts.");
+}
+
+function approachCluster(cl) {
+    let c = cl.nearest;
+    // Never descend into a deep hole/shaft/ravine just to reach a sand column: open 1x1 shafts
+    // can lead into caves and are not worth the risk. Only approach sand at/near the player's
+    // current level (up to 1.5 blocks above; at most 3.5 blocks below).
+    if (c.topY + 1.0 < player.y - 3.5) {
+        logDebug("Skipping sand column (" + c.x + "," + c.topY + "," + c.z + ") which is more than 3.5 blocks below the player; not descending into a deep hole/shaft/ravine.");
+        return false;
+    }
+    let px = player.x;
+    let pz = player.z;
+    let vx = c.x + 0.5 - px;
+    let vz = c.z + 0.5 - pz;
+    let d = sqrt(vx * vx + vz * vz);
+    if (d < 0.001) {
+        vx = 1.0;
+        vz = 0.0;
+        d = 1.0;
+    }
+
+    // Stand on the player's side of the nearest sand column, at ground level, instead of on top.
+    let tx = int(floor(c.x + 0.5 - vx / d * 1.8));
+    let tz = int(floor(c.z + 0.5 - vz / d * 1.8));
+    let stopOpts = roamingOpts({ stopOnReachableSand: reach, stallTicks: 30 });
+    if (params.debug) logDebug("Approaching nearest cluster " + cl.key + " (count=" + cl.count + ", nearestD=" + cl.nearestD + ") near column (" + c.x + "," + c.topY + "," + c.z + ") via (" + tx + "," + tz + "); tick=" + world.gameTime + ".");
+
+    let beforeInfo = world.escapeInfo();
+    if (inCaveOrUnderground(beforeInfo)) {
+        log.warn("Underground/in a cave before approaching sand; escaping to open sky first.");
+        ensureSafePosition(beforeInfo);
+        let afterEscape = world.escapeInfo();
+        if (inCaveOrUnderground(afterEscape)) {
+            log.warn("Still underground/in a cave after escape attempt; not approaching sand from inside a cave.");
+            return false;
+        }
+    }
+
+    // Proactive Air Jump when the approach point itself is higher than the player: Baritone
+    // would otherwise walk and at best normal-jump one block; Air Jump climbs the dune/ledge.
+    if (shouldAirJumpTo(tx, tz) && !world.escapeInfo().underground) {
+        if (airJumpRoamTo(tx, tz, "approach climb")) {
+            let afterJump = world.escapeInfo();
+            if (afterJump.underground || afterJump.cave || afterJump.pit) ensureSafePosition(afterJump);
+            if (reachableSandNow().length > 0) return true;
+        }
+    }
+
+    // High-cluster shortcut: when the sand column's own top is high (a ledge, cliff edge, or
+    // pillar) the side approach point can be down at the base, so Baritone would walk a long
+    // detour up a ramp. Jump straight onto the column top instead. (Only when the column top is
+    // actually the exposed surface, so we never jump onto a roof above buried sand.)
+    let shortcutInfo = world.escapeInfo();
+    if (airJumpRoamEnabled() && !shortcutInfo.underground && !shortcutInfo.cave && !shortcutInfo.ceilingBlocked) {
+        let colSurface = world.surfaceY(c.x, c.z);
+        let colClimb = (colSurface + 1.0) - player.y;
+        let cdx = c.x + 0.5 - player.x;
+        let cdz = c.z + 0.5 - player.z;
+        let colDist = sqrt(cdx * cdx + cdz * cdz);
+        if (colSurface == c.topY && colClimb >= 1.5 && colDist <= int(params.airJumpRoamMaxDistance)) {
+            logDebug("High sand column: top y=" + c.topY + ", climb=" + colClimb + ", dist=" + colDist + "; trying Air Jump shortcut instead of walking around.");
+            if (airJumpRoamTo(c.x, c.z, "cluster shortcut")) {
+                let afterShortcut = world.escapeInfo();
+                if (afterShortcut.underground || afterShortcut.cave || afterShortcut.pit) ensureSafePosition(afterShortcut);
+                if (reachableSandNow().length > 0) return true;
+            }
+        }
+    }
+
+    // No timeout for normal roaming. The wrapper retries, uses Air-Jump as an alternative
+    // route at ledges/edges, performs position corrections when the player lingers near one spot,
+    // and errors only if the player is still truly stuck after those corrections. It returns
+    // false only when the caller must handle a cave/underground entry.
+    let ok = roamMoveXZ(tx, tz, 1, "approach cluster", stopOpts);
+    if (!ok) {
+        let abortInfo = world.escapeInfo();
+        if (inCaveOrUnderground(abortInfo)) {
+            log.warn("Approach movement entered a cave; escaping to open sky before trying another route.");
+            ensureSafePosition(abortInfo);
+        }
+        return false;
+    }
+
+    let approachInfo = world.escapeInfo();
+    if (isUnsafePosition(approachInfo)) {
+        log.warn("Ended up underground/in a cave/in a pit while approaching sand; escaping to open sky first.");
+        ensureSafePosition(approachInfo);
+    }
+    let afterApproach = world.escapeInfo();
+    if (inCaveOrUnderground(afterApproach)) {
+        log.warn("Approach entered/ended in a cave; escaping instead of continuing toward sand from underground.");
+        return false;
+    }
+    if (reachableSandNow().length > 0) return true;
+
+    // The column may sit on a ledge above the approach point; try the column itself (also no
+    // timeout; the wrapper handles Air-Jump fallback, stuck corrections and the stuck error).
+    let ok2 = roamMoveXZ(c.x, c.z, 0, "column approach", stopOpts);
+    let colInfo = world.escapeInfo();
+    if (inCaveOrUnderground(colInfo)) {
+        log.warn("Column approach entered a cave; escaping to open sky before trying another route.");
+        ensureSafePosition(colInfo);
+        return false;
+    }
+    if (ok2 && reachableSandNow().length > 0) return true;
+
+    // Last resort: Air-Jump up to the column top if it is above us and the sky is open.
+    if (airJumpRoamEnabled() && c.topY + 1.5 > player.y + 0.5 && !world.escapeInfo().underground) {
+        if (airJumpRoamTo(c.x, c.z, "column top")) {
+            if (reachableSandNow().length > 0) return true;
+        }
+    }
+    return false;
+}
+
+function searchStep() {
+    let preInfo = world.escapeInfo();
+    if (inCaveOrUnderground(preInfo)) {
+        log.warn("Underground/in a cave before searching; escaping to open sky first.");
+        ensureSafePosition(preInfo);
+        if (inCaveOrUnderground(world.escapeInfo())) return false;
+    }
+    let pb = player.blockPos;
+    let R = int(params.scanRadius);
+    let cols = world.surfaceSand([pb.x - R, 0, pb.z - R], [pb.x + R, 319, pb.z + R]);
+    let changed = markCoveredCells(pb.x, pb.z);
+    if (changed) {
+        cacheEntry.lifetime = 0;
+        saveCache();
+    }
+
+    let cluster = chooseCluster(cols, pb.x, pb.z);
+    if (cluster != null) {
+        logDebug("Nearest sand cluster " + cluster.key + ": nearestD=" + cluster.nearestD + ", count=" + cluster.count + ", column=(" + cluster.nearest.x + "," + cluster.nearest.topY + "," + cluster.nearest.z + ").");
+        if (approachCluster(cluster)) return true;
+        let afterCluster = world.escapeInfo();
+        if (inCaveOrUnderground(afterCluster)) {
+            log.warn("Approach ended underground/in a cave; escaping to open sky instead of retrying from inside the cave.");
+            ensureSafePosition(afterCluster);
+            return true;
+        }
+        ignoredClusters[cluster.key] = true;
+        logDebug("Cluster " + cluster.key + " could not be reached from this position; skipping for this search pass.");
+        return true;
+    }
+
+    // Nothing found in this scan: go to the nearest unchecked region cell; stop early if sand
+    // becomes reachable on the way (and Air-Jump when the cell is elevated or Baritone stalls).
+    ignoredClusters = {};
+    let cell = nextSearchCell();
+    if (cell == null) {
+        resetRegionChecked();
+        cell = nextSearchCell();
+        if (cell == null) return true;
+    }
+
+    let cx = int(cell[2]);
+    let cz = int(cell[3]);
+    let goalRange = max(2, int(regionCellSize / 4));
+    logDebug("Searching nearest unchecked desert cell (" + cell[0] + "," + cell[1] + ") around (" + cx + "," + cz + ").");
+    let stopOpts = roamingOpts({ stopOnReachableSand: reach, stallTicks: 40 });
+
+    let searchInfo = world.escapeInfo();
+    if (inCaveOrUnderground(searchInfo)) {
+        log.warn("Underground/in a cave before moving to search cell; escaping to open sky first.");
+        ensureSafePosition(searchInfo);
+        searchInfo = world.escapeInfo();
+        if (inCaveOrUnderground(searchInfo)) {
+            log.warn("Still underground/in a cave after escape attempt; not moving to the search cell from inside a cave.");
+            return true;
+        }
+    }
+
+    let moved = false;
+    // Proactive Air Jump toward an elevated search cell (dune/hill/ledge).
+    if (!inCaveOrUnderground(searchInfo) && shouldAirJumpTo(cx, cz)) {
+        if (airJumpRoamTo(cx, cz, "search climb")) moved = true;
+    }
+
+    if (!moved) {
+        // No timeout for normal roaming. The wrapper retries, uses Air-Jump as an alternative
+        // route, performs position corrections when lingering near one spot, and errors only when
+        // the player remains truly stuck after the allowed corrections.
+        let ok = roamMoveXZ(cx, cz, goalRange, "search cell", stopOpts);
+        let moveInfo = world.escapeInfo();
+        if (!ok) {
+            if (inCaveOrUnderground(moveInfo)) {
+                log.warn("Search movement entered a cave/underground area; escaping instead of continuing to the search cell.");
+                ensureSafePosition(moveInfo);
+                // Mark this search cell as skipped for the current sweep so the next iteration does
+                // not immediately pick the same cell and walk back into the same cave. It becomes
+                // eligible again after the region sweep resets (from a different position).
+                let abortedKey = cellKey(int(cell[0]), int(cell[1]));
+                if (checkedMap[abortedKey] == null) {
+                    checkedMap[abortedKey] = true;
+                    cacheEntry.checked.add(abortedKey);
+                    cacheEntry.lifetime = 0;
+                    saveCache();
+                    log.warn("Search cell (" + cell[0] + "," + cell[1] + ") was skipped for this sweep after the path entered a cave; it will be retried after the sweep resets.");
+                }
+            }
+            return true;
+        }
+    }
+
+    let info = world.escapeInfo();
+    if (isUnsafePosition(info)) {
+        log.warn("Ended up underground/in a cave/in a pit while searching; escaping to open sky first.");
+        ensureSafePosition(info);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Mining
+// ---------------------------------------------------------------------------
+
+function mineOne(pos) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        ensureShovel(attempt == 0 ? "foot block" : "foot block retry");
+        let oneBatch = capBatchForDurability([pos], "foot block");
+        let res = world.mineBatch(oneBatch, {
+            id: SAND,
+            reach: reach,
+            intervalTicks: 0,
+            toolIds: SHOVELS,
+            toolEfficiency: 5,
+            toolMinDurability: int(params.minDurability)
+        });
+        if (int(res.mined) > 0) return true;
+        if (res.toolLost == true) {
+            log.warn("Shovel broke or the main hand was changed during foot-block mining; re-selecting a valid shovel.");
+            opPause();
+            continue;
+        }
+        let after = world.block(pos);
+        return after == null || !after.is(SAND);
+    }
+    return false;
+}
+
+// Clears every reachable surface-sand block outside the foot column, highest layer first and
+// in pipelined batches. Falling blocks are ignored while other targets exist.
+function clearOtherSand(footX, footZ) {
+    let waited = 0;
+    let failedRetries = 0;
+    let fallRadius = int(ceil(reach)) + 8;
+
+    while (true) {
+        let targets = reachableSandNow();
+        let falling = world.entitiesOfType("minecraft:falling_block", player.pos, fallRadius);
+        let chosen = null;
+        let pendingFall = false;
+
+        for (let t in targets) {
+            if (t.x == footX && t.z == footZ) continue; // foot column is handled separately
+            if (underFalling(falling, t)) {
+                pendingFall = true;
+                continue;
+            }
+            chosen = t;
+            break;
+        }
+
+        if (chosen != null) {
+            // Batch all eligible blocks in this highest layer; the host miner pipelines them
+            // (one block per confirmed server tick, or slower when mineInterval > 0).
+            let topY = chosen.y;
+            let batch = [];
+            for (let t in targets) {
+                if (t.y != topY) continue;
+                if (t.x == footX && t.z == footZ) continue;
+                if (underFalling(falling, t)) {
+                    pendingFall = true;
+                    continue;
+                }
+                batch.add(t);
+            }
+
+            if (batch.length > 0) {
+                // Re-check the shovel before every batch/phase. The host also verifies it before
+                // every block, so switching hotbar slots or breaking the shovel mid-batch stops
+                // the batch instead of mining bare-handed.
+                ensureShovel("mining batch");
+                batch = capBatchForDurability(batch, "mining batch");
+                let res = world.mineBatch(batch, {
+                    id: SAND,
+                    reach: reach,
+                    intervalTicks: int(params.mineInterval),
+                    toolIds: SHOVELS,
+                    toolEfficiency: 5,
+                    toolMinDurability: int(params.minDurability)
+                });
+                let mined = int(res.mined);
+                minedTotal = minedTotal + mined;
+                waited = 0;
+                if (res.toolLost == true) {
+                    if (shovelAtThreshold(inv.heldItem())) {
+                        log.info("Durability threshold reached (" + inv.heldItem().id + " durability " + inv.heldItem().durability + ", minDurability=" + int(params.minDurability) + "); trying to switch to a spare shovel before continuing.");
+                    } else {
+                        log.warn("Shovel broke or the main hand was switched during mining; re-selecting a valid shovel and retrying the remaining blocks.");
+                    }
+                    opPause();
+                    ensureShovel("after tool lost");
+                    continue;
+                }
+                if (int(res.unsafe) > 0) {
+                    logDebug("Skipped " + int(res.unsafe) + " sand block(s) adjacent to fluid (would release fluid).");
+                }
+                if (int(res.failed) > 0) {
+                    let stillSand = 0;
+                    for (let p in res.failedPositions) {
+                        let b = world.block(p);
+                        if (b != null && b.is(SAND)) stillSand++;
+                    }
+                    if (stillSand > 0) {
+                        // A block that did not complete (server rejected the break / briefly
+                        // out of reach / protected block) is not a network failure: ignore it.
+                        // Retry a couple of times first (a transient rejection or a moving player
+                        // can recover), then skip it for MINE_SKIP_TICKS and continue.
+                        if (failedRetries < 2) {
+                            failedRetries++;
+                            logDebug("Mining batch did not complete for " + stillSand + " sand block(s) within reach; retrying in a few ticks.");
+                            sleep(6);
+                            continue;
+                        }
+                        for (let p in res.failedPositions) {
+                            let b = world.block(p);
+                            if (b != null && b.is(SAND)) markMineSkippedXYZ(p.x, p.y, p.z);
+                        }
+                        failedRetries = 0;
+                        logDebug("Ignoring " + stillSand + " sand block(s) whose mining did not complete after retries; skipping them for now (will retry later).");
+                        continue;
+                    }
+                }
+                if (mined > 0) {
+                    failedRetries = 0;
+                    continue;
+                }
+                if (int(res.skipped) >= batch.length) {
+                    waited++;
+                    if (waited > 20) return;
+                    sleep(1);
+                }
+                continue;
+            }
+        }
+
+        // Only the protected foot column and/or falling sand remain. If sand is still falling,
+        // wait for it to land so it can be handled as a new top layer; otherwise the stage ends.
+        if ((falling.length > 0 || pendingFall) && waited < 120) {
+            sleep(1);
+            waited = waited + 1;
+            continue;
+        }
+        return;
+    }
+}
+
+function minePhase() {
+    if (params.debug) logDebug("Mining phase tick=" + world.gameTime + ".");
+    player.stopMoving();
+    player.sprint(false);
+    if (!waitOnGround(40)) fail("Player is not on the ground at the start of mining.");
+    let mineInfo = world.escapeInfo();
+    if (inCaveOrUnderground(mineInfo)) {
+        ensureSafePosition(mineInfo);
+    }
+    if (inCaveOrUnderground(world.escapeInfo())) fail("Refusing to mine while underground/in a cave.");
+    opPause();
+
+    // Every mining phase starts by putting a valid Efficiency V shovel into the main hand.
+    let tool = ensureShovel("mining phase start");
+    let startMined = minedTotal;
+    let startPos = player.blockPos;
+    log.info("Mining phase start at (" + startPos.x + ", " + startPos.y + ", " + startPos.z + "); main hand=" + tool.id + " (durability " + tool.durability + "); reachable sand=" + reachableSandNow().length + ".");
+
+    let bottomReached = false;
+    let guard = 0;
+    let descentRun = 0;
+    let lastMinedY = -999999;
+
+    while (true) {
+        guard = guard + 1;
+        if (guard > 2000) fail("Mining phase did not converge after 2000 foot steps.");
+
+        if (!player.onGround) {
+            if (!waitOnGround(40)) fail("Player is not on the ground during mining.");
+        }
+
+        let pb = player.blockPos;
+        let footX = pb.x;
+        let footZ = pb.z;
+        let standY = int(floor(player.y - 0.01));
+
+        // Minimum descent: a run starts with a full clearing round, then goes down at
+        // least 3 foot blocks in top-down batches of up to 3 (interval 0). Only after >=3 blocks
+        // may reachable other sand at or above the last mined block pause the run; then the outer
+        // loop clears all other reachable sand and starts a new run. Bottom/unsafe/void still stop
+        // a run immediately (even before 3 blocks).
+        if (descentRun == 0) {
+            clearOtherSand(footX, footZ);
+            // clearOtherSand excludes the protected foot column; only repeat if OTHER reachable
+            // sand is still present (e.g. a falling sand block landed just after the scan).
+            let afterClear = reachableSandNow();
+            let otherLeft = false;
+            for (let t in afterClear) {
+                if (t.x == footX && t.z == footZ) continue;
+                otherLeft = true;
+                break;
+            }
+            if (otherLeft) {
+                logDebug("Reachable sand appeared during clearing; repeating clearing before descent.");
+                continue;
+            }
+            logDebug("Starting foot descent run (minimum 3 block(s) before reachable sand may pause it).");
+        } else if (descentRun >= 3) {
+            let rs = reachableSandNow();
+            let trigger = null;
+            for (let t in rs) {
+                if (t.x == footX && t.z == footZ) continue;
+                if (t.y >= lastMinedY) {
+                    trigger = t;
+                    break;
+                }
+            }
+            if (trigger != null) {
+                logDebug("Descent run paused after " + descentRun + " block(s): reachable sand at y=" + trigger.y + " is level with or above the last mined block y=" + lastMinedY + "; clearing other sand first.");
+                descentRun = 0;
+                lastMinedY = -999999;
+                continue;
+            }
+        }
+        // When descentRun is 1 or 2, do NOT clear other sand or stop for reachable sand: the run
+        // must descend at least 3 blocks (unless bottom/unsafe/void ends it).
+
+        if (bottomReached) break;
+
+        // 2. Foot column: X (the block under the player) and the blocks below it are sand?
+        // Mine up to 3 contiguous safe blocks of the foot column in ONE top-down batch
+        // (intervalTicks 0), then fall once. This keeps the minimum descent (a run descends at
+        // least 3 blocks before other reachable sand may pause it) while removing the per-block
+        // fall/mine round trips: the player falls at most 3 blocks (no fall damage) and the
+        // vertical run is completed as fast as the server allows.
+        let batch = [];
+        let batchY = [];
+        let bottomStopMsg = "";
+        for (let i = 0; i < 3; i++) {
+            let y = standY - i;
+            let b = world.block([footX, y, footZ]);
+            if (b == null || !b.is(SAND)) {
+                bottomStopMsg = "Reached bottom under the player: " + (b == null ? "unloaded" : b.id) + " at y=" + y;
+                break;
+            }
+            if (mineSkippedXYZ(footX, y, footZ)) {
+                bottomStopMsg = "Skipping previously failed sand block under the player at y=" + y;
+                break;
+            }
+            if (!world.isSafeToMine([footX, y, footZ])) {
+                bottomStopMsg = "Stopping foot descent at y=" + y + ": sand is adjacent to fluid (would release fluid)";
+                break;
+            }
+            let below = world.block([footX, y - 1, footZ]);
+            if (below == null || below.air || below.fluid != null) {
+                bottomStopMsg = "Stopping foot descent at y=" + y + ": block below is " + (below == null ? "unloaded" : below.id) + " (cave/void protection)";
+                break;
+            }
+            batch.add([footX, y, footZ]);
+            batchY.add(y);
+        }
+        if (batch.length == 0) {
+            bottomReached = true;
+            logDebug(bottomStopMsg + " (descent run " + descentRun + " block(s)).");
+            clearOtherSand(footX, footZ);
+            break;
+        }
+
+        // Read durability once and limit the foot batch to the safe count. The rest of the
+        // column is handled by the next loop iteration (after trying to switch to a spare shovel).
+        ensureShovel("foot column");
+        batch = capBatchForDurability(batch, "foot column");
+        let cappedY = [];
+        for (let p in batch) cappedY.add(p[1]);
+        batchY = cappedY;
+
+        let topY = batchY[0];
+        let botY = batchY[batchY.length - 1];
+        let belowBot = world.block([footX, botY - 1, footZ]);
+        logDebug("Mining foot column X=(" + footX + "," + topY + ".." + botY + "," + footZ + ") (" + batch.length + " sand block(s)); below=" + (belowBot == null ? "unloaded" : belowBot.id) + " at y=" + (botY - 1) + "; descentRun=" + (descentRun + batch.length) + ".");
+
+        let res = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            ensureShovel(attempt == 0 ? "foot column" : "foot column retry");
+            res = world.mineBatch(batch, {
+                id: SAND,
+                reach: reach,
+                intervalTicks: 0,
+                toolIds: SHOVELS,
+                toolEfficiency: 5,
+                toolMinDurability: int(params.minDurability)
+            });
+            if (res.toolLost == true) {
+                if (shovelAtThreshold(inv.heldItem())) {
+                    log.info("Durability threshold reached during foot-column mining (" + inv.heldItem().id + " durability " + inv.heldItem().durability + ", minDurability=" + int(params.minDurability) + "); trying to switch to a spare shovel before continuing.");
+                } else {
+                    log.warn("Shovel broke or the main hand was changed during foot-column mining; re-selecting a valid shovel.");
+                }
+                ensureShovel("after foot column tool lost");
+                continue;
+            }
+            if (int(res.mined) > 0) break;
+            opPause();
+            if (attempt < 2) sleep(5);
+        }
+        if (res == null) fail("Foot-column mining did not return a result at (" + footX + ", " + topY + ".." + botY + ", " + footZ + ").");
+        let mined = int(res.mined);
+        if (mined > 0) minedTotal = minedTotal + mined;
+
+        // Wait for the player to fall/land after the batch (at most 3 blocks; one tick is needed
+        // for the fall to begin, then poll onGround). Landing is required before the next batch
+        // or the end-of-run checks so positions are stable and cave/void protections re-check the
+        // real block under the player.
+        let landed = false;
+        for (let i = 0; i < 60; i++) {
+            sleep(1);
+            if (i >= 1 && player.onGround) {
+                landed = true;
+                break;
+            }
+        }
+        if (!landed) fail("Player did not land after mining the foot column at y=" + topY + ".." + botY + ".");
+
+        if (mined > 0) {
+            descentRun = descentRun + mined;
+            // The lowest mined block is directly above the block the player now stands on
+            // (if a batch block failed to mine, the player lands on it and this still yields the
+            // real lowest mined Y instead of the planned bottom).
+            lastMinedY = int(floor(player.y - 0.01)) + 1;
+        }
+        // Ignore foot-column blocks that did not complete (non-network rejection/out of
+        // reach): skip them for a while and stop this descent run; never abort the script for it.
+        let partial = 0;
+        for (let p in batch) {
+            let b = world.block(p);
+            if (b != null && b.is(SAND)) {
+                // Foot batch positions are [x, y, z] lists (not PosValue objects).
+                markMineSkippedXYZ(p[0], p[1], p[2]);
+                partial++;
+            }
+        }
+        if (partial > 0) {
+            logDebug("Ignoring " + partial + " foot-column sand block(s) whose mining did not complete; stopping this descent here (will retry later).");
+            bottomReached = true;
+        }
+        if (bottomStopMsg != "") {
+            // The batch was shorter than 3 because a lower block was non-sand, unsafe or had air/
+            // fluid below: this run ends after the fall.
+            bottomReached = true;
+            logDebug(bottomStopMsg + " (descent run " + descentRun + " block(s)).");
+        }
+        if (bottomReached) {
+            clearOtherSand(footX, footZ);
+            break;
+        }
+        if (mined == 0) {
+            let after = world.block([footX, standY, footZ]);
+            if (after != null && after.is(SAND)) {
+                markMineSkippedXYZ(footX, standY, footZ);
+                logDebug("Ignoring the uncompleted sand block under the player at (" + footX + ", " + standY + ", " + footZ + "); stopping this descent here (will retry later).");
+            }
+            bottomReached = true;
+            clearOtherSand(footX, footZ);
+            break;
+        }
+        // Next loop: if descentRun < 3, keep descending without clearing (minimum 3 blocks). If
+        // >= 3 and reachable sand at/above lastMinedY exists, pause the run and clear first.
+        // Next loop: if descentRun < 3, keep descending without clearing (minimum 3 blocks). If
+        // >= 3 and reachable sand at/above lastMinedY exists, pause the run and clear first.
+    }
+
+    log.info("Mining phase done: " + (minedTotal - startMined) + " sand mined this phase, " + minedTotal + " total; player at (" + player.blockPos.x + ", " + player.blockPos.y + ", " + player.blockPos.z + "); sand in inventory=" + inv.count(SAND) + ".");
+    ensureSafePosition();
+}
+
+// ---------------------------------------------------------------------------
+// Greedy collection and deposit
+// ---------------------------------------------------------------------------
+
+function loadDropStates() {
+    dropStates = {};
+    let raw = cache.get("drop_states");
+    if (raw != null && raw != "") {
+        try {
+            let parsed = json.parse(raw);
+            if (parsed != null) dropStates = parsed;
+        } catch (e) {
+            log.warn("Ignoring unreadable drop give-up state: " + e);
+        }
+    }
+    let n = 0;
+    for (let k in dropStates.keys()) n++;
+    logDebug("Loaded drop give-up state: " + n + " tracked drop entity/entities.");
+}
+
+function saveDropStates() {
+    try {
+        cache.set("drop_states", json.stringify(dropStates, false));
+    } catch (e) {
+        logDebug("Could not save drop give-up state: " + e);
+    }
+}
+
+function dropPosDistance(st, pos) {
+    let dx = pos.x - st.x;
+    let dy = pos.y - st.y;
+    let dz = pos.z - st.z;
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ---------------------------------------------------------------------------
+// Air-Jump drop pickup: No Fall helpers, column digging, adjacent retry
+// ---------------------------------------------------------------------------
+
+function noFallModuleActive() {
+    return modules.active("no-fall");
+}
+
+// Effective No Fall for pickup: Meteor's no-fall module active, or the script's noFall option
+// (which temporarily activates Meteor's no-fall for the pickup and restores it afterwards).
+function pickupNoFallActive() {
+    if (noFallModuleActive()) return true;
+    if (!params.noFall) return false;
+    try {
+        modules.activate("no-fall");
+        if (noFallModuleActive()) {
+            tempNoFall = true;
+            log.info("Temporarily enabled Meteor's No Fall module for Air-Jump drop pickup (script noFall option).");
+            return true;
+        }
+        log.warn("Meteor's No Fall module did not activate; falling back to a landing Air Jump.");
+    } catch (e) {
+        log.warn("Could not enable Meteor's No Fall module for pickup: " + e);
+    }
+    return false;
+}
+
+function restoreTemporaryNoFall() {
+    if (!tempNoFall) return;
+    tempNoFall = false;
+    try {
+        if (noFallModuleActive()) {
+            modules.deactivate("no-fall");
+            log.info("Restored Meteor's No Fall module to disabled after pickup.");
+        }
+    } catch (e) {
+        log.warn("Could not restore Meteor's No Fall module: " + e);
+    }
+}
+
+function dropBlockKey(pos) {
+    return int(floor(pos.x)) + "," + int(floor(pos.y)) + "," + int(floor(pos.z));
+}
+
+function targetXyzKey(tx, ty, tz) {
+    return int(tx) + "," + int(ty) + "," + int(tz);
+}
+
+function dropStateAtTriedXyz(st, pos) {
+    if (st == null || st.tried == null) return false;
+    let k = dropBlockKey(pos);
+    for (let t in st.tried) {
+        if (t == k) return true;
+    }
+    return false;
+}
+
+// True when the drop is farther than radius from every failed drop position recorded for its
+// current pickup state. Cached states without positions fall back to their single x/y/z.
+function dropStateMovedOffTried(st, pos, radius) {
+    if (st == null) return false;
+    if (st.positions != null && st.positions.length > 0) {
+        for (let p in st.positions) {
+            let dx = pos.x - p[0];
+            let dy = pos.y - p[1];
+            let dz = pos.z - p[2];
+            if (sqrt(dx * dx + dy * dy + dz * dz) <= radius) return false;
+        }
+        return true;
+    }
+    return dropPosDistance(st, pos) > radius;
+}
+
+function resetDropStateForNewPosition(st, pos) {
+    st.x = pos.x;
+    st.y = pos.y;
+    st.z = pos.z;
+    st.count = 0;
+    st.ignored = false;
+    st.tried = [];
+    st.positions = [];
+}
+
+function pickupPoll(target, targetCountBefore, ticks) {
+    for (let i = 0; i < ticks; i++) {
+        sleep(1);
+        if (target.removed || int(target.itemCount) < targetCountBefore) return true;
+    }
+    return false;
+}
+
+function isSandAt(x, y, z) {
+    let b = world.block([int(x), int(y), int(z)]);
+    return b != null && b.is(SAND);
+}
+
+// Dig-down for a covered drop under consecutive sand. Builds the contiguous sand run that
+// starts at the block under the player's feet and may extend upward through adjacent sand within
+// reach. A non-sand block above the player ends that run, so sand beyond the separator is never
+// dug (it would not fall onto the lower part). Digs from the highest block down; stops at non-sand
+// or fluid-unsafe sand (same fluid safety as mining). With No Fall, the whole reachable run is dug
+// top-down; without No Fall at most 3 blocks at/below the player's feet are removed per fall.
+// Returns true if the target gets picked during/after digging, false otherwise.
+function digDownForDrop(target, noFall, targetCountBefore, key) {
+    let rounds = 0;
+    while (rounds < 12) {
+        rounds++;
+        if (target.removed || int(target.itemCount) < targetCountBefore) return true;
+
+        let pos = target.pos;
+        let pb = player.blockPos;
+        let px = pb.x;
+        let pz = pb.z;
+        let standY = int(floor(player.y - 0.01));
+        let dropY = int(floor(pos.y));
+        let base = world.block([px, standY, pz]);
+        if (base == null || !base.is(SAND)) {
+            logDebug("Pickup dig: block under player at (" + px + "," + standY + "," + pz + ") is " + (base == null ? "unloaded" : base.id) + ", not sand; cannot dig down at this XZ.");
+            return false;
+        }
+        // dropY == standY is allowed: the drop can be embedded in the sand block under the player
+        // (e.g. sand fell onto it and became a block around the item); digging that block exposes it.
+        if (dropY > standY) {
+            logDebug("Pickup dig: drop block y=" + dropY + " is above the block under the player (y=" + standY + "); no dig-down needed here.");
+            return false;
+        }
+        if (!world.isSafeToMine([px, standY, pz])) {
+            logDebug("Pickup dig: sand under player at (" + px + "," + standY + "," + pz + ") is fluid-unsafe; refusing to dig (fluid safety).");
+            return false;
+        }
+
+        let eyeY = player.y + 1.62;
+        let topLimit = int(floor(eyeY + reach - 0.55));
+        let bottomLimit = int(floor(eyeY - reach + 0.55));
+        if (bottomLimit < dropY) bottomLimit = dropY;
+
+        // Highest contiguous sand above the base block within reach. Any non-sand (including the
+        // player's own air space, or a non-gravity block above the player) ends the run; sand
+        // above that separator is never included.
+        let upper = [];
+        let y = standY + 1;
+        while (y <= topLimit) {
+            if (!isSandAt(px, y, pz)) break;
+            if (!world.isSafeToMine([px, y, pz])) break;
+            upper.add(y);
+            y++;
+        }
+
+        // Top-down run: upper sand (highest first), base block, then contiguous sand downward to
+        // the drop level / reach bottom. Stop at non-sand or fluid-unsafe sand.
+        let ys = [];
+        for (let i = upper.length - 1; i >= 0; i--) ys.add(upper[i]);
+        ys.add(standY);
+        let blockedBelow = false;
+        y = standY - 1;
+        while (y >= bottomLimit) {
+            if (!isSandAt(px, y, pz)) {
+                blockedBelow = true;
+                break;
+            }
+            if (!world.isSafeToMine([px, y, pz])) {
+                logDebug("Pickup dig: sand at (" + px + "," + y + "," + pz + ") is fluid-unsafe; stopping column before it.");
+                blockedBelow = true;
+                break;
+            }
+            ys.add(y);
+            y--;
+        }
+
+        // Build the batch. No Fall: whole reachable run. Without No Fall: any upward blocks plus
+        // at most 3 blocks at/below the player's feet, so the fall is at most 3 blocks.
+        let batch = [];
+        let belowCount = 0;
+        for (let yy in ys) {
+            if (yy > standY) {
+                batch.add([px, yy, pz]);
+            } else {
+                if (noFall || belowCount < 3) {
+                    batch.add([px, yy, pz]);
+                    belowCount++;
+                } else {
+                    break;
+                }
+            }
+        }
+        if (batch.length == 0) return false;
+
+        // Read durability once and cap this dig; remaining sand is handled by the next round.
+        batch = capBatchForDurability(batch, "pickup dig");
+        ensureShovel("pickup dig");
+        // Vertical sand-column digging always uses interval 0 (as fast as the server allows),
+        // regardless of the horizontal-batch `mineInterval` setting.
+        let res = world.mineBatch(batch, {
+            id: SAND,
+            reach: reach,
+            intervalTicks: 0,
+            toolIds: SHOVELS,
+            toolEfficiency: 5,
+            toolMinDurability: int(params.minDurability)
+        });
+        let mined = int(res.mined);
+        if (res.toolLost == true) {
+            if (shovelAtThreshold(inv.heldItem())) {
+                log.info("Durability threshold reached while digging for a drop; trying to switch to a spare shovel before continuing.");
+            } else {
+                log.warn("Shovel changed or broke while digging for a drop; re-selecting and retrying.");
+            }
+            ensureShovel("after tool lost");
+            if (pickupPoll(target, targetCountBefore, 2)) return true;
+            continue;
+        }
+        if (mined > 0) {
+            logDebug("Pickup dig: mined " + mined + " sand block(s) at column (" + px + "," + pz + "), top=" + int(batch[0][1]) + ", base=" + standY + ", dropY=" + dropY + ", noFall=" + noFall + ", batch=" + batch.length + ".");
+        }
+        if (int(res.unsafe) > 0) {
+            logDebug("Pickup dig: " + int(res.unsafe) + " sand block(s) skipped by fluid safety; treating column as blocked.");
+            blockedBelow = true;
+        }
+
+        // Wait for landing while polling the item (it may be picked in mid-air or on landing).
+        let landed = false;
+        for (let i = 0; i < 45; i++) {
+            sleep(1);
+            if (target.removed || int(target.itemCount) < targetCountBefore) return true;
+            if (i >= 1 && player.onGround) {
+                landed = true;
+                break;
+            }
+        }
+        if (!landed && !player.onGround) {
+            for (let i = 0; i < 20; i++) {
+                sleep(1);
+                if (target.removed || int(target.itemCount) < targetCountBefore) return true;
+                if (player.onGround) {
+                    landed = true;
+                    break;
+                }
+            }
+        }
+        if (pickupPoll(target, targetCountBefore, 3)) return true;
+        if (mined == 0) {
+            logDebug("Pickup dig: no sand was mined at column (" + px + "," + pz + ") (skipped/blocked); stopping dig.");
+            return false;
+        }
+
+        // Continue in this column only if sand is still immediately under the player. Without
+        // No Fall this is another safe <=3-block step; with No Fall it reaches sand that came into
+        // reach after falling.
+        let underNow = world.block([px, int(floor(player.y - 0.01)), pz]);
+        if (underNow == null || !underNow.is(SAND)) {
+            logDebug("Pickup dig: under the player is now " + (underNow == null ? "unloaded" : underNow.id) + "; no more sand to dig in this column.");
+            return false;
+        }
+        if (rounds >= 12) {
+            logDebug("Pickup dig: reached the 12-round limit without picking the drop.");
+            return false;
+        }
+    }
+    return false;
+}
+
+// Adjacent retry movement: for a target one block away from the previous position, move in
+// XZ by walking or by mining the sand block next to the player instead of flying again. Returns
+// true when the player is within 0.45 blocks of the target XZ.
+function moveAdjacentByDigging(tx, tz) {
+    let guard = 0;
+    while (guard < 6) {
+        guard++;
+        let dx = tx + 0.5 - player.x;
+        let dz = tz + 0.5 - player.z;
+        let hd = sqrt(dx * dx + dz * dz);
+        if (hd <= 0.45) return true;
+
+        let walkSpeed = directWalkSpeed();
+        if (player.walkTo([tx + 0.5, player.y, tz + 0.5], { range: 0.45, timeoutTicks: 28, speed: walkSpeed, jump: true, stallTicks: 10 })) {
+            return true;
+        }
+
+        let pb = player.blockPos;
+        let stepX = 0;
+        let stepZ = 0;
+        if (abs(dx) >= abs(dz)) stepX = dx > 0 ? 1 : -1;
+        else stepZ = dz > 0 ? 1 : -1;
+        let nx = pb.x + stepX;
+        let nz = pb.z + stepZ;
+        let feetY = int(floor(player.y));
+        let b = world.block([nx, feetY, nz]);
+        if (b == null) return false;
+        if (b.air) {
+            if (player.walkTo([nx + 0.5, player.y, nz + 0.5], { range: 0.35, timeoutTicks: 22, speed: walkSpeed, jump: true, stallTicks: 8 })) {
+                continue;
+            }
+            return false;
+        }
+        if (!b.is(SAND)) {
+            logDebug("Pickup adjacent move: block at (" + nx + "," + feetY + "," + nz + ") is " + b.id + ", not sand; cannot dig sideways.");
+            return false;
+        }
+        if (!world.isSafeToMine([nx, feetY, nz])) {
+            logDebug("Pickup adjacent move: sand at (" + nx + "," + feetY + "," + nz + ") is fluid-unsafe; not digging sideways.");
+            return false;
+        }
+
+        ensureShovel("pickup adjacent dig");
+        let adjacentBatch = capBatchForDurability([[nx, feetY, nz]], "pickup adjacent dig");
+        let res = world.mineBatch(adjacentBatch, {
+            id: SAND,
+            reach: reach,
+            intervalTicks: 0,
+            toolIds: SHOVELS,
+            toolEfficiency: 5,
+            toolMinDurability: int(params.minDurability)
+        });
+        if (res.toolLost == true) {
+            if (shovelAtThreshold(inv.heldItem())) {
+                log.info("Durability threshold reached while digging sideways; trying to switch to a spare shovel before continuing.");
+            }
+            ensureShovel("after tool lost");
+            continue;
+        }
+        if (int(res.mined) <= 0) return false;
+        sleep(1);
+        if (!player.onGround) waitOnGround(20);
+    }
+    return false;
+}
+
+// Easy-drop walking. Compares a Baritone-style walkable surface route (Dijkstra over
+// standable columns, at most 1-block steps, no fluid) with the straight-line/geodesic distance.
+// If the route detour is small and the y difference is small, the drop can simply be walked to
+// (direct walk for short distances, Baritone for longer ones); otherwise the Air-Jump flight
+// strategy is used. Drops under sand cover / in caves fail the "on target surface" check and keep
+// using the Air-Jump + dig-down path.
+function pickupWalkRoute(target) {
+    return world.walkRoute(player.pos, target.pos, {
+        maxDetour: 1.6,
+        maxY: 1.5,
+        radius: int(params.collectRadius) + 2
+    });
+}
+
+function tryWalkDrop(target, key, targetCountBefore, route) {
+    let pos = target.pos;
+    let aim = [floor(pos.x) + 0.5, pos.y, floor(pos.z) + 0.5];
+    let ppos = player.pos;
+    let ddx = aim[0] - ppos.x;
+    let ddz = aim[2] - ppos.z;
+    let hd0 = sqrt(ddx * ddx + ddz * ddz);
+    let walkSpeed = directWalkSpeed();
+    let moveOpts = roamingOpts({});
+    logDebug("Pickup walk for " + key + " at (" + pos.x + ", " + pos.y + ", " + pos.z + "): walkable route " + route.length + " vs straight " + route.straight + " (detour " + route.detour + ", yDiff=" + route.yDiff + "); walking instead of Air-Jump (horiz=" + hd0 + ", speed=" + walkSpeed + ").");
+    let arrived = false;
+    if (hd0 <= 10.0) {
+        arrived = player.walkTo(aim, { range: 0.6, timeoutTicks: 100, speed: walkSpeed, jump: true, stallTicks: 24 });
+    }
+    if (!arrived) {
+        arrived = player.moveTo(aim, 0, 160, moveOpts);
+    }
+    if (!arrived) {
+        logDebug("Pickup walk for " + key + " did not arrive; falling back to Air-Jump.");
+        return false;
+    }
+    for (let i = 0; i < 8; i++) {
+        sleep(1);
+        if (target.removed || int(target.itemCount) < targetCountBefore) {
+            logDebug("Pickup done for " + key + " by walking (target XZ " + int(floor(pos.x)) + "," + int(floor(pos.z)) + ").");
+            return true;
+        }
+    }
+    if (!target.removed && int(target.itemCount) >= targetCountBefore && !(inv.isFull() && inv.spaceFor(SAND) == 0)) {
+        if (player.moveTo(pos, 0, 100, moveOpts)) {
+            for (let i = 0; i < 6; i++) {
+                sleep(1);
+                if (target.removed || int(target.itemCount) < targetCountBefore) {
+                    logDebug("Pickup done for " + key + " by walking retry (target XZ " + int(floor(pos.x)) + "," + int(floor(pos.z)) + ").");
+                    return true;
+                }
+            }
+        }
+    }
+    logDebug("Pickup walk for " + key + " did not pick the drop; falling back to Air-Jump attempts.");
+    return false;
+}
+
+// Air-Jump pickup driver: easy drops with a short walkable route are walked to; otherwise
+// tries up to pickupGiveUpAttempts target XZ positions (drop block centre first, then one-block
+// neighbours), flying/landing and digging down at each; records tried target xyz and drop
+// positions; gives up after all attempts unless the drop later moves to an untried xyz. Returns
+// true when the drop is picked up.
+function pickupDropAirJump(target, key, beforeCount, targetCountBefore) {
+    let giveUpAttempts = int(params.pickupGiveUpAttempts);
+    if (giveUpAttempts < 1) giveUpAttempts = 1;
+    let giveUpRadius = params.pickupGiveUpRadius;
+    let state = dropStates[key];
+    let tried = [];
+    let positions = [];
+    let priorCount = 0;
+    if (state != null) {
+        if (state.count != null) priorCount = int(state.count);
+        if (state.tried != null) {
+            for (let t in state.tried) tried.add(t);
+        }
+        if (state.positions != null) {
+            for (let p in state.positions) positions.add([p[0], p[1], p[2]]);
+        }
+    }
+    if (priorCount < 0) priorCount = 0;
+    if (priorCount > giveUpAttempts) priorCount = giveUpAttempts;
+
+    let dpos0 = target.pos;
+    let bx = int(floor(dpos0.x));
+    let by = int(floor(dpos0.y));
+    let bz = int(floor(dpos0.z));
+    let cand = [[bx, bz]];
+    for (let dir in DIRS8) cand.add([bx + dir[0], bz + dir[1]]);
+
+    let triedSet = {};
+    for (let t in tried) triedSet[t] = true;
+    let attempts = priorCount;
+    logDebug("Air-Jump pickup: drop " + key + " at (" + dpos0.x + ", " + dpos0.y + ", " + dpos0.z + "); target block (" + bx + "," + by + "," + bz + "); attempts used=" + attempts + "/" + giveUpAttempts + ".");
+
+    // Compare a walkable route / Baritone-style route with the straight line first. Easy
+    // same-level drops with little detour are collected by walking; only blocked/high drops use
+    // the Air-Jump flight strategy.
+    let walkRoute = pickupWalkRoute(target);
+    let walkOk = walkRoute.ok == true;
+    if (params.debug) logDebug("Pickup route for " + key + ": ok=" + walkOk + ", reason=" + walkRoute.reason + ", length=" + walkRoute.length + ", straight=" + walkRoute.straight + ", detour=" + walkRoute.detour + ", yDiff=" + walkRoute.yDiff + ".");
+    if (walkOk) {
+        if (tryWalkDrop(target, key, targetCountBefore, walkRoute)) {
+            logDebug("Pickup done for " + key + " by walking instead of Air-Jump.");
+            return true;
+        }
+        logDebug("Pickup walk for " + key + " did not pick the drop; continuing with Air-Jump attempts.");
+    }
+
+    for (let ci = 0; ci < cand.length && attempts < giveUpAttempts; ci++) {
+        let tx = int(cand[ci][0]);
+        let tz = int(cand[ci][1]);
+        let tkey = targetXyzKey(tx, by, tz);
+        if (triedSet[tkey] == true) continue;
+        triedSet[tkey] = true;
+        tried.add(tkey);
+        attempts++;
+        let attemptIndex = attempts - 1;
+
+        let posNow = target.pos;
+        let noFall = pickupNoFallActive();
+        if (params.debug) logDebug("Pickup attempt " + attempts + "/" + giveUpAttempts + " for " + key + ": target XZ (" + tx + "," + tz + "), dropY=" + posNow.y + ", noFall=" + noFall + ", index=" + attemptIndex + ".");
+        let arrived = false;
+        if (attemptIndex > 0) {
+            // Retries next to the previous spot may move by walking/digging adjacent sand instead
+            // of flying again (the flight/lift part can be omitted for these nearby retries).
+            arrived = moveAdjacentByDigging(tx, tz);
+            if (arrived) logDebug("Pickup attempt " + attempts + ": moved to adjacent target XZ (" + tx + "," + tz + ") by digging/walking.");
+        }
+        if (!arrived) {
+            arrived = player.airJumpPickup([tx + 0.5, posNow.y, tz + 0.5], {
+                speed: 0.28,
+                speedBps: params.speed,
+                alignRange: 0.25,
+                maxLift: 10.0,
+                timeoutTicks: 600,
+                noFall: noFall,
+                landingJump: !noFall,
+                jumpTicks: 1,
+                burstTicks: int(params.airJumpBurstTicks),
+                recoverTicks: int(params.airJumpRecoverTicks)
+            });
+            if (!arrived) log.warn("Air-Jump pickup flight did not land at target XZ (" + tx + "," + tz + ") for drop " + key + "; continuing from the current position.");
+        }
+
+        if (pickupPoll(target, targetCountBefore, 4)) {
+            logDebug("Pickup done for " + key + " on target XZ (" + tx + "," + tz + ") at attempt " + attempts + ".");
+            return true;
+        }
+        if (target.removed || int(target.itemCount) < targetCountBefore) return true;
+
+        // Not picked after landing: the drop may be under a sand block (or the landing was off
+        // centre). Dig down the sand column at the current position, then check again.
+        let hx = tx + 0.5 - player.x;
+        let hz = tz + 0.5 - player.z;
+        let nearTarget = sqrt(hx * hx + hz * hz) <= 2.0;
+        let pickedByDig = false;
+        if (arrived || nearTarget) {
+            pickedByDig = digDownForDrop(target, noFall, targetCountBefore, key);
+        } else {
+            logDebug("Pickup attempt " + attempts + ": player is not near target XZ (" + tx + "," + tz + "); skipping dig-down for this attempt.");
+        }
+        if (pickedByDig || target.removed || int(target.itemCount) < targetCountBefore) {
+            logDebug("Pickup done for " + key + " after dig-down at target XZ (" + tx + "," + tz + "), attempt " + attempts + ".");
+            return true;
+        }
+
+        // Record this failed attempt (target xyz and drop position).
+        let cur = target.pos;
+        positions.add([cur.x, cur.y, cur.z]);
+        if (state == null) state = { x: cur.x, y: cur.y, z: cur.z, count: 0, ignored: false, tried: [], positions: [] };
+        state.x = cur.x;
+        state.y = cur.y;
+        state.z = cur.z;
+        state.count = attempts;
+        state.ignored = false;
+        state.tried = tried;
+        state.positions = positions;
+        dropStates[key] = state;
+        saveDropStates();
+        logDebug("Failed pickup attempt " + attempts + "/" + giveUpAttempts + " for " + key + " at target XZ (" + tx + "," + tz + "), drop at (" + cur.x + ", " + cur.y + ", " + cur.z + ").");
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+            logDebug("Inventory filled during pickup attempts; leaving drop " + key + " for later.");
+            return false;
+        }
+    }
+
+    // Exhausted all target positions (or none left): give up until the drop moves to an untried xyz.
+    let cur = target.pos;
+    if (state == null) state = { x: cur.x, y: cur.y, z: cur.z, count: 0, ignored: false, tried: [], positions: [] };
+    state.x = cur.x;
+    state.y = cur.y;
+    state.z = cur.z;
+    state.count = attempts;
+    state.ignored = true;
+    state.tried = tried;
+    state.positions = positions;
+    dropStates[key] = state;
+    saveDropStates();
+    if (attempts <= 0) {
+        log.warn("Could not attempt pickup for sand drop " + key + " at (" + cur.x + ", " + cur.y + ", " + cur.z + ") (no usable target position).");
+    } else {
+        log.info("Giving up on sand drop " + key + " at (" + cur.x + ", " + cur.y + ", " + cur.z + "): tried " + attempts + " target position(s) [" + joinList(tried, 6) + "]; it will be retried only if it moves to a position not among the tried xyz.");
+    }
+    return false;
+}
+
+function collectDrops() {
+    try {
+        collectDropsInner();
+    } finally {
+        restoreTemporaryNoFall();
+    }
+}
+
+function collectDropsInner() {
+    let startInfo = world.escapeInfo();
+    if (inCaveOrUnderground(startInfo)) {
+        logDebug("Skipping drop collection while underground/in a cave; escape is handled by the main loop.");
+        return;
+    }
+    let radius = int(params.collectRadius);
+    let giveUpAttempts = int(params.pickupGiveUpAttempts);
+    let giveUpRadius = params.pickupGiveUpRadius;
+    let attempted = {};
+    let guard = 0;
+    let cachedSand = -1;
+
+    while (guard < 4000) {
+        guard = guard + 1;
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) return;
+
+        // Cache the player position once per iteration: every player.x/y/z or player.pos access
+        // is a client-thread call, and several per drop added a visible pause between pickups.
+        let ppos = player.pos;
+
+        // itemDrops is sorted by distance to the player's CURRENT position. Only "ground" drops
+        // are considered: exposed surface drops outside deep narrow shafts/ravines, or drops
+        // directly under contiguous sand cover (diggable). Drops inside caves, under non-sand
+        // roofs, or deep underground are ignored.
+        // A drop that was given up is skipped unless it moved off all tried positions and its
+        // current block xyz is not among the tried target xyz positions.
+        let drops = world.itemDrops(ppos, radius, [SAND], { groundOnly: true, maxRelativeDepth: 3.5, maxCoverDepth: 8.0 });
+        let target = null;
+        for (let d in drops) {
+            if (d.removed) continue;
+            let key = "e" + int(d.entityId);
+            let st = dropStates[key];
+            if (st != null) {
+                if (st.ignored == true) {
+                    let moved = dropStateMovedOffTried(st, d.pos, giveUpRadius);
+                    let atTried = dropStateAtTriedXyz(st, d.pos);
+                    if (moved && !atTried) {
+                        if (params.debug) logDebug("Drop " + key + " moved off its tried positions and is not at a tried xyz; resetting pickup state.");
+                        resetDropStateForNewPosition(st, d.pos);
+                        saveDropStates();
+                    } else {
+                        continue;
+                    }
+                } else {
+                    let dist = dropPosDistance(st, d.pos);
+                    if (dist > giveUpRadius && !dropStateAtTriedXyz(st, d.pos)) {
+                        if (params.debug) logDebug("Drop " + key + " moved " + dist + " blocks (> " + giveUpRadius + "); resetting pickup attempts.");
+                        resetDropStateForNewPosition(st, d.pos);
+                        saveDropStates();
+                    }
+                }
+            }
+            if (attempted[key] != null) continue;
+            target = d;
+            break;
+        }
+        if (target == null) return;
+
+        let key = "e" + int(target.entityId);
+        // Reuse the sand count from the end of the previous attempt; inventory can only change
+        // while walking/picking, and that delta is measured after this attempt. This removes one
+        // client call per drop.
+        let before = cachedSand >= 0 ? cachedSand : inv.count(SAND);
+        let targetCountBefore = int(target.itemCount);
+        let pos = target.pos;
+        if (params.debug) {
+            let ddx = pos.x - ppos.x;
+            let ddy = pos.y - ppos.y;
+            let ddz = pos.z - ppos.z;
+            logDebug("Greedy pickup target " + key + " at (" + pos.x + ", " + pos.y + ", " + pos.z + "), distance=" + sqrt(ddx * ddx + ddy * ddy + ddz * ddz) + ", tick=" + world.gameTime + ".");
+        }
+        // Success must be proven for THIS entity: target removed, or its stack count decreased.
+        // Merely gaining sand in the inventory while walking (e.g. passing other drops on the way
+        // to an unreachable drop) must NOT count as picking up the target, otherwise a far drop
+        // in an unreachable gap would keep resetting its failure state.
+        let targetPicked = false;
+
+        // When Air Jump is enabled, ground drops use the straight-line Air-Jump pickup
+        // (cruise above obstacles/drop Y, align to block centre, land with one Air Jump or No Fall,
+        // dig the sand column down if still covered, then retry adjacent XZ positions via digging
+        // adjacent sand). The direct/Baritone collection below is only used when Air Jump
+        // is disabled.
+        if (params.useAirJump) {
+            attempted[key] = true;
+            let pickedAir = pickupDropAirJump(target, key, before, targetCountBefore);
+            let afterAir = inv.count(SAND);
+            let gainedAir = afterAir - before;
+            cachedSand = afterAir;
+            if (gainedAir > 0) collectedTotal = collectedTotal + gainedAir;
+            if (pickedAir || target.removed) {
+                if (dropStates[key] != null) {
+                    dropStates.remove(key);
+                    saveDropStates();
+                }
+                if (params.debug) logDebug("Pickup done for " + key + ": targetPicked=" + pickedAir + ", gained=" + gainedAir + ", sand in inventory=" + afterAir + ", tick=" + world.gameTime + ".");
+                if (int(params.pickupInterval) > 0) sleep(int(params.pickupInterval));
+                continue;
+            }
+            if (params.debug) logDebug("Pickup not completed for " + key + " on the Air-Jump path: gained=" + gainedAir + ", sand in inventory=" + afterAir + ", tick=" + world.gameTime + ".");
+            if (inv.isFull() && inv.spaceFor(SAND) == 0) return;
+            opPause();
+            continue;
+        }
+
+        // Nearby drops on roughly the same level are collected with a direct short walk instead
+        // of a fresh Baritone path per drop. Baritone spends a noticeable pause calculating and
+        // starting each path, which showed up as a stop after every pickup; direct walking keeps
+        // the player moving immediately (and uses the optional `speed` value). Farther or
+        // vertically odd drops still use Baritone; if the direct walk stalls, fall back to it too.
+        let moveOpts = roamingOpts({});
+        let walkSpeed = directWalkSpeed();
+        let dx0 = pos.x - ppos.x;
+        let dy0 = pos.y - ppos.y;
+        let dz0 = pos.z - ppos.z;
+        let hd0 = sqrt(dx0 * dx0 + dz0 * dz0);
+        let walked = false;
+        if (hd0 <= 8.0 && dy0 <= 2.0 && dy0 >= -3.0) {
+            // Aim at the centre of the drop's block in XZ. Drops often rest near a block edge or
+            // inside a 1x1 hole; walking to the item's exact (near-edge) XZ made the player bounce
+            // on the rim at high speed, whereas the block centre lets the player settle over the
+            // hole and drop in (and gives a clean stop on flat ground).
+            let aim = [floor(pos.x) + 0.5, pos.y, floor(pos.z) + 0.5];
+            if (params.debug) logDebug("Direct walk to drop " + key + " at (" + aim[0] + ", " + aim[1] + ", " + aim[2] + "), horiz=" + hd0 + ", speed=" + walkSpeed + ".");
+            walked = player.walkTo(aim, { range: 0.6, timeoutTicks: 80, speed: walkSpeed, jump: true, stallTicks: 20 });
+            if (!walked && params.debug) logDebug("Direct walk to " + key + " did not arrive; falling back to Baritone.");
+        }
+
+        let ok = walked;
+        if (!ok) ok = player.moveTo(pos, 0, 120, moveOpts);
+        if (ok) {
+            // One or more ticks are required for the item entity to be picked up; poll briefly.
+            for (let i = 0; i < 4; i++) {
+                sleep(1);
+                if (target.removed || int(target.itemCount) < targetCountBefore) {
+                    targetPicked = true;
+                    break;
+                }
+            }
+            if (!targetPicked && !target.removed && !(inv.isFull() && inv.spaceFor(SAND) == 0)) {
+                if (player.moveTo(pos, 0, 80, moveOpts)) {
+                    for (let i = 0; i < 3; i++) {
+                        sleep(1);
+                        if (target.removed || int(target.itemCount) < targetCountBefore) {
+                            targetPicked = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        attempted[key] = true;
+
+        // Count every sand item actually gained during this attempt (including other drops
+        // picked up while walking), but use targetPicked for the target's own state.
+        let afterCount = inv.count(SAND);
+        let gained = afterCount - before;
+        cachedSand = afterCount;
+        if (gained > 0) collectedTotal = collectedTotal + gained;
+        if (params.debug && (targetPicked || gained > 0)) logDebug("Pickup done for " + key + ": targetPicked=" + targetPicked + ", gained=" + gained + ", sand in inventory=" + afterCount + ", tick=" + world.gameTime + ".");
+
+        if (targetPicked || target.removed) {
+            if (dropStates[key] != null) {
+                dropStates.remove(key);
+                saveDropStates();
+            }
+            if (int(params.pickupInterval) > 0) sleep(int(params.pickupInterval));
+            continue;
+        }
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+            // Inventory filled up during the attempt; not a failed pickup.
+            return;
+        }
+
+        // Record a failed attempt at the drop's current location.
+        let cur = target.pos;
+        let st = dropStates[key];
+        if (st == null) {
+            st = { x: cur.x, y: cur.y, z: cur.z, count: 0, ignored: false };
+            dropStates[key] = st;
+        } else {
+            let dist = dropPosDistance(st, cur);
+            if (dist > giveUpRadius) {
+                if (params.debug) logDebug("Drop " + key + " moved " + dist + " blocks (> " + giveUpRadius + ") before the failed attempt; resetting pickup attempts.");
+                st.x = cur.x;
+                st.y = cur.y;
+                st.z = cur.z;
+                st.count = 0;
+                st.ignored = false;
+            }
+        }
+        st.count = int(st.count) + 1;
+        if (int(st.count) >= giveUpAttempts) {
+            st.ignored = true;
+            log.info("Giving up on sand drop " + key + " at (" + cur.x + ", " + cur.y + ", " + cur.z + "): " + int(st.count) + " failed pickup attempts in the same spot (within " + giveUpRadius + " blocks). It will be retried only if it moves or a new drop entity appears.");
+        } else if (params.debug) {
+            logDebug("Failed pickup attempt " + int(st.count) + "/" + giveUpAttempts + " for drop " + key + " at (" + cur.x + ", " + cur.y + ", " + cur.z + "); will retry later.");
+        }
+        saveDropStates();
+        opPause();
+    }
+}
+
+function containerKey(pos) {
+    return pos.x + "," + pos.y + "," + pos.z;
+}
+
+function joinList(items, maxItems) {
+    let out = "";
+    for (let i = 0; i < items.length; i++) {
+        if (i >= maxItems) {
+            out = out + ", ...(" + (items.length - i) + " more)";
+            break;
+        }
+        if (i > 0) out = out + ", ";
+        out = out + items[i];
+    }
+    return out;
+}
+
+// Walk within interaction reach of a container before opening it: containers a few blocks away
+// (still inside depositRadius) can be outside the 4.5-block interaction reach and would otherwise
+// be skipped. Moving to each container also lets the script fill containers spread around the
+// deposit point.
+function ensureNearContainer(pos) {
+    let center = [pos.x + 0.5, pos.y + 0.5, pos.z + 0.5];
+    if (player.inReach(center)) return true;
+    if (inCaveOrUnderground(world.escapeInfo())) return false;
+
+    let opts = roamingOpts({ stallTicks: 40 });
+    if (params.debug) logDebug("Deposit: moving within reach of container at (" + pos.x + "," + pos.y + "," + pos.z + ").");
+    // Normal roaming to the container: no timeout; long-stuck corrections/stuck error via wrapper.
+    if (roamMoveXZ(pos.x, pos.z, 2, "container approach", opts)) {
+        opPause();
+        if (player.inReach(center)) return true;
+    }
+    opPause();
+    if (roamMoveXZ(pos.x, pos.z, 1, "container approach", opts)) {
+        opPause();
+        if (player.inReach(center)) return true;
+    }
+    opPause();
+    // Local 3D fallback (for vertical alignment at the container): no timeout, short stall return.
+    if (player.moveTo(center, 2, 0, opts)) {
+        opPause();
+        if (player.inReach(center)) return true;
+    }
+    return player.inReach(center);
+}
+
+function depositOrFinish() {
+    if (!inv.isFull()) return false;
+    let sandNow = inv.count(SAND);
+    if (sandNow <= 0) fail("Inventory is full and contains no sand; cannot collect more drops.");
+
+    let dp = params.depositPos;
+    log.info("Inventory full (" + sandNow + " sand); moving to deposit point (" + dp.x + ", " + dp.y + ", " + dp.z + ").");
+    let depOpts = roamingOpts({ stallTicks: 40 });
+    // Normal roaming to the deposit point has no timeout; only long-stuck after corrections
+    // raises an error (inside roamMoveXZ).
+    let ok = roamMoveXZ(dp.x, dp.z, 2, "deposit point", depOpts);
+    if (!ok) {
+        if (inCaveOrUnderground(world.escapeInfo())) {
+            ensureSafePosition(world.escapeInfo());
+        }
+        ok = roamMoveXZ(dp.x, dp.z, 3, "deposit point", depOpts);
+    }
+    if (!ok) fail("Could not move to deposit point (" + dp.x + ", " + dp.z + ") (cave/underground escape failed).");
+    ensureSafePosition();
+    opPause();
+
+    let radius = int(params.depositRadius);
+    let containers = world.containersNear([dp.x, dp.y, dp.z], radius);
+    let candidates = [];
+    let skipped = [];
+    for (let b in containers) {
+        if (selectedContainer(b.id)) candidates.add(b);
+        else skipped.add(b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ")");
+    }
+
+    // Warn about containers just outside the configured depositRadius, and about containers whose
+    // type is not selected in containerBlocks: those are the two ways a container can look
+    // "never checked" while still being empty at the end.
+    let outside = [];
+    let wideRadius = radius + 8;
+    if (wideRadius < 12) wideRadius = 12;
+    if (wideRadius > 32) wideRadius = 32;
+    if (wideRadius > radius) {
+        let wideContainers = world.containersNear([dp.x, dp.y, dp.z], wideRadius);
+        for (let b in wideContainers) {
+            let dx = b.pos.x - dp.x;
+            let dy = b.pos.y - dp.y;
+            let dz = b.pos.z - dp.z;
+            if (dx * dx + dy * dy + dz * dz > radius * radius) {
+                outside.add(b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ")");
+            }
+        }
+    }
+    if (outside.length > 0) {
+        log.warn("Deposit: " + outside.length + " container(s) are outside depositRadius=" + radius + " and will NOT be filled: " + joinList(outside, 6) + ". Increase depositRadius to include them.");
+    }
+    if (skipped.length > 0) {
+        log.warn("Deposit: " + skipped.length + " container(s) are not selected in containerBlocks and will NOT be filled: " + joinList(skipped, 6) + ". Add their block type to containerBlocks if they should be filled.");
+    }
+    if (candidates.length == 0) {
+        fail("Inventory is full (" + inv.count(SAND) + " sand) but no selected containers were found within depositRadius=" + radius + " of (" + dp.x + "," + dp.y + "," + dp.z + "). Refusing to stop as if containers were full; check depositPos / depositRadius / containerBlocks.");
+    }
+
+    let opened = 0;
+    let movedTotal = 0;
+    let openedKeys = {};
+    let fullKeys = {};
+    let unopenedKeys = {};
+
+    // Multiple passes: normally pass 1 fills every reachable container completely; extra passes
+    // retry containers whose open failed (e.g. after a pause/reach hiccup) or that still had room
+    // because of a transient server/click issue. A container verified full is skipped later.
+    let maxPasses = 3;
+    for (let pass = 1; pass <= maxPasses; pass++) {
+        if (inv.count(SAND) <= 0) break;
+        let passMoved = 0;
+        let passProblems = 0;
+
+        for (let b in candidates) {
+            if (inv.count(SAND) <= 0) break;
+            let key = containerKey(b.pos);
+            if (fullKeys[key] == true) continue;
+
+            let depInfo = world.escapeInfo();
+            if (inCaveOrUnderground(depInfo)) {
+                log.warn("Deposit: player is underground/in a cave; escaping to open sky before opening containers.");
+                ensureSafePosition(depInfo);
+                if (inCaveOrUnderground(world.escapeInfo())) {
+                    unopenedKeys[key] = true;
+                    passProblems++;
+                    continue;
+                }
+            }
+
+            let near = false;
+            try { near = ensureNearContainer(b.pos); } catch (e) { logDebug("Deposit: moving to container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") failed: " + e); }
+            if (!near) {
+                if (inCaveOrUnderground(world.escapeInfo())) ensureSafePosition(world.escapeInfo());
+                log.warn("Deposit: could not get within reach of container " + b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + "); will retry.");
+                unopenedKeys[key] = true;
+                passProblems++;
+                continue;
+            }
+
+            let c = null;
+            try {
+                c = container.open(b.pos, { timeoutTicks: 80 });
+            } catch (e) {
+                logDebug("Deposit: container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") could not be opened, retrying closer: " + e);
+            }
+            if (c == null) {
+                try {
+                    let retryOpts = roamingOpts({});
+                    player.moveToXZ(b.pos.x, b.pos.z, 1, min(int(params.searchTimeout), 200), retryOpts);
+                    opPause();
+                    c = container.open(b.pos, { timeoutTicks: 80 });
+                } catch (e2) {
+                    log.warn("Deposit: could not open container " + b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + "): " + e2);
+                }
+            }
+            if (c == null) {
+                unopenedKeys[key] = true;
+                passProblems++;
+                continue;
+            }
+
+            unopenedKeys.remove(key);
+            if (openedKeys[key] != true) {
+                openedKeys[key] = true;
+                opened = opened + 1;
+            }
+
+            try {
+                let beforeSpace = c.spaceFor(SAND);
+                let moved = c.deposit(SAND);
+                let afterSpace = c.spaceFor(SAND);
+                if (moved > 0) {
+                    movedTotal = movedTotal + moved;
+                    depositedTotal = depositedTotal + moved;
+                    passMoved = passMoved + moved;
+                    cacheEntry.lifetime = 0;
+                    saveCache();
+                }
+                if (afterSpace <= 0) {
+                    fullKeys[key] = true;
+                } else {
+                    fullKeys.remove(key);
+                    if (inv.count(SAND) > 0) {
+                        passProblems++;
+                        logDebug("Deposit: container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") still has room for " + afterSpace + " sand after moving " + moved + "; will retry.");
+                    }
+                }
+                if (params.debug) logDebug("Deposit: container " + b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + "): moved=" + moved + ", space before=" + beforeSpace + ", after=" + afterSpace + ".");
+                c.close();
+            } catch (e) {
+                log.warn("Deposit: container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") failed while depositing: " + e);
+                unopenedKeys[key] = true;
+                passProblems++;
+                try { c.close(); } catch (e2) {}
+            }
+            opPause();
+        }
+
+        if (inv.count(SAND) <= 0) break;
+        if (fullKeys.keys().length >= candidates.length) break;
+        if (passProblems == 0 && passMoved == 0) break;
+    }
+
+    let remaining = inv.count(SAND);
+    let fullCount = fullKeys.keys().length;
+    let unfilled = [];
+    for (let b in candidates) {
+        let key = containerKey(b.pos);
+        if (fullKeys[key] == true) continue;
+        let why = "still has room / could not be filled";
+        if (unopenedKeys[key] == true) why = "could not be opened/reached";
+        unfilled.add(b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") [" + why + "]");
+    }
+
+    log.info("Deposit: moved " + movedTotal + " sand into " + opened + " container(s) (" + fullCount + " full, " + candidates.length + " selected, " + containers.length + " candidates, " + skipped.length + " skipped, " + unfilled.length + " not full); sand in inventory=" + remaining + ", total deposited=" + depositedTotal + ".");
+
+    if (remaining <= 0) return false;
+
+    if (unfilled.length > 0) {
+        if (inv.isFull()) {
+            fail("Inventory is full with " + remaining + " sand left, but not every selected container is full: " + joinList(unfilled, 6) + ". Refusing to stop as if the containers were full; fix reach/open issues or check containerBlocks/depositRadius.");
+        }
+        log.warn("Deposit: " + unfilled.length + " selected container(s) still need sand: " + joinList(unfilled, 6) + "; continuing to mine and retrying on the next deposit.");
+        return false;
+    }
+
+    if (inv.isFull()) {
+        let skippedNote = skipped.length > 0 ? " (" + skipped.length + " unselected container(s) skipped by containerBlocks)" : "";
+        let outsideNote = outside.length > 0 ? " (" + outside.length + " container(s) outside depositRadius skipped)" : "";
+        log.info("Collection complete: inventory is full and all " + candidates.length + " selected containers are full" + skippedNote + outsideNote + " (total mined=" + minedTotal + ", collected=" + collectedTotal + ", deposited=" + depositedTotal + ").");
+        chat.info("Collection complete: inventory full and containers full.");
+        return true;
+    }
+
+    log.info("Deposit: all " + candidates.length + " selected containers are full; inventory still has " + remaining + " sand and free space; continuing to mine.");
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Startup
+// ---------------------------------------------------------------------------
+
+function initRun() {
+    if (world.dimension != "minecraft:overworld") {
+        fail("Desert Sand Collector only supports the overworld (current dimension: " + world.dimension + ").");
+    }
+
+    reach = min(SERVER_MAX_REACH, params.reachLimit);
+    if (reach < 2.0) fail("reachLimit is too small (effective reach " + reach + ").");
+    validateContainerBlocks();
+
+    let p = player.blockPos;
+    let biome = world.biome(p);
+    if (biome != "minecraft:desert") {
+        fail("Player must be in a desert biome (current biome: " + biome + ").");
+    }
+
+    seed = int(params.worldSeed);
+    if (!world.isDesert([p.x, params.desertY, p.z], seed)) {
+        fail("Seed map says (" + p.x + ", " + params.desertY + ", " + p.z + ") is not desert for seed " + seed + ". Check worldSeed / desertY (use 256 or 316 for 1.20.1 overworld; actual biome: " + biome + ").");
+    }
+
+    regionCellSize = int(params.regionCellSize);
+    region = world.desertRegion(p, seed, { cellSize: regionCellSize, connectDistance: int(params.connectDistance), maxCells: int(params.maxRegionCells), y: int(params.desertY) });
+    regionCells = {};
+    for (let pair in region.cells) regionCells[cellKey(int(pair[0]), int(pair[1]))] = true;
+
+    initCache(region.key);
+    loadDropStates();
+    ignoredClusters = {};
+    let tool = ensureShovel("activation");
+
+    log.info("Desert Sand Collector ready: seed=" + seed + ", desert=" + region.key + " (" + region.cells.length + " cells, " + region.minX + ".." + region.maxX + " / " + region.minZ + ".." + region.maxZ + "), reach=" + reach + ", tool=" + tool.id + " (durability " + tool.durability + "), cache=" + (params.persistCache ? cachePath : "memory") + ", lifetime=" + params.cacheLifetime + ", intervals(mine=" + params.mineInterval + ",pickup=" + params.pickupInterval + ",stage=" + params.stageInterval + ",op=" + params.operationInterval + "), airJump(burst=" + params.airJumpBurstTicks + ",recover=" + params.airJumpRecoverTicks + ").");
+}
+
+function main() {
+    initRun();
+
+    while (true) {
+        // One client call gives underground/pit/rim info for this iteration.
+        let info = world.escapeInfo();
+
+        // 1. Never mine from a cave/underground position: try to climb out first. If Air Jump
+        //    cannot land safely (overhang, block-boundary oddity, pathfinding glitch), don't
+        //    hard-fail: attempt to roam/walk out with normal pathing instead.
+        if (inCaveOrUnderground(info)) {
+            log.warn("Player is underground/in a cave; trying to climb/walk out to open sky before mining (cave=" + info.cave + ", underground=" + info.underground + ").");
+            if (ensureSafePosition(info)) {
+                stagePause();
+                continue;
+            }
+            fail("Player is underground/in a cave and could not reach open sky (Air Jump blocked or no walkable exit). Stopping here instead of walking deeper into the cave.");
+        }
+
+        // 2. Full inventory is handled before mining too: with no sand it is an error, with sand
+        //    it deposits / exits normally when containers cannot take any more.
+        if (inv.isFull()) {
+            if (inv.count(SAND) <= 0) fail("Inventory is full and contains no sand; cannot collect more drops.");
+            if (depositOrFinish()) return;
+            collectDrops();
+            stagePause();
+            if (inv.isFull()) {
+                if (depositOrFinish()) return;
+            }
+            continue;
+        }
+
+        // 3. As soon as eligible (surface, on-ground, not-in-cave) sand is within reach, enter
+        //    the mining phase immediately; no extra search or approach.
+        let reachable = reachableSandNow();
+        if (reachable.length > 0) {
+            minePhase();
+            stagePause();
+            collectDrops();
+            stagePause();
+            if (inv.isFull()) {
+                if (depositOrFinish()) return;
+                collectDrops();
+                stagePause();
+                if (inv.isFull()) {
+                    if (depositOrFinish()) return;
+                }
+            }
+            ensureSafePosition();
+            cacheEntry.lifetime = 0;
+            saveCache();
+            stagePause();
+            continue;
+        }
+
+        // 4. No reachable sand, but possibly enclosed in a pit/shaft: try Air Jump, then walk.
+        //    Never hard-fail here: a false pit (block boundary, path glitch, ledge) must not stop
+        //    the script; normal roaming continues if the escape cannot be verified.
+        if (info.pit) {
+            if (ensureSafePosition(info)) {
+                stagePause();
+                continue;
+            }
+            log.warn("Air Jump escape did not verify out of the pit; continuing with normal roaming instead of failing.");
+        }
+
+        // 5. Search: scan the loaded area, approach the nearest cluster (stopping early if sand
+        //    becomes reachable on the way), or roam to the nearest unchecked desert cell.
+        searchStep();
+        stagePause();
+    }
+}
+
+try {
+    main();
+} finally {
+    restoreTemporaryNoFall();
+}

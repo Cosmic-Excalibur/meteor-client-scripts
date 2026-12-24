@@ -1,0 +1,15 @@
+# Build outputs
+build/
+.gradle/
+out/
+bin/
+*.iml
+.idea/
+*.class
+*.log
+logs/
+run/
+.vscode/
+.DS_Store
+# Local/private files
+*.patch
