@@ -43,7 +43,7 @@ public class EntityTypeListSettingScreen extends WindowScreen {
         this.setting = setting;
 
         // Filter
-        filter = super.add(theme.textBox("")).minWidth(400).expandX().widget();
+        filter = super.add(theme.textBox("", "Search name or ID")).minWidth(400).expandX().widget();
         filter.setFocused(true);
         filter.action = () -> {
             filterText = filter.get().trim();
@@ -162,10 +162,13 @@ public class EntityTypeListSettingScreen extends WindowScreen {
         } else {
             List<Pair<EntityType<?>, Integer>> entities = new ArrayList<>();
             Registries.ENTITY_TYPE.forEach(entity -> {
-                int words = Utils.searchInWords(Names.get(entity), filterText);
-                int diff = Utils.searchLevenshteinDefault(Names.get(entity), filterText, false);
+                String name = Names.get(entity);
+                int words = Utils.searchInWords(name, filterText);
+                int diff = Utils.searchLevenshteinDefault(name, filterText, false);
+                boolean nameMatch = words > 0 || diff < name.length() / 2;
 
-                if (words > 0 || diff < Names.get(entity).length() / 2) entities.add(new Pair<>(entity, -diff));
+                int idScore = Utils.searchId(Registries.ENTITY_TYPE.getId(entity), filterText);
+                if (nameMatch || idScore > 0) entities.add(new Pair<>(entity, idScore > 0 ? 1000 + idScore : -diff));
             });
             entities.sort(Comparator.comparingInt(value -> -value.getRight()));
             for (Pair<EntityType<?>, Integer> pair : entities) entityTypeForEach.accept(pair.getLeft());
@@ -219,7 +222,9 @@ public class EntityTypeListSettingScreen extends WindowScreen {
     }
 
     private void addEntityType(WTable table, WCheckbox tableCheckbox, EntityType<?> entityType) {
-        table.add(theme.label(Names.get(entityType)));
+        // Render the entity's real model as the icon (most entities have no spawn egg) and use
+        // Minecraft's own font for the translated name (the custom GUI font lacks CJK glyphs).
+        table.add(theme.entityWithLabel(entityType, Names.get(entityType)));
 
         WCheckbox a = table.add(theme.checkbox(setting.get().contains(entityType))).expandCellX().right().widget();
         a.action = () -> {

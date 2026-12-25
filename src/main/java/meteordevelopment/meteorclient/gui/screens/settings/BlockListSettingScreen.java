@@ -36,12 +36,22 @@ public class BlockListSettingScreen extends LeftRightListSettingScreen<Block> {
 
     @Override
     protected WWidget getValueWidget(Block value) {
-        return theme.itemWithLabel(value.asItem().getDefaultStack(), getValueName(value));
+        return theme.vanillaItemWithLabel(value.asItem().getDefaultStack(), getValueName(value));
     }
 
     @Override
     protected String getValueName(Block value) {
         return Names.get(value);
+    }
+
+    @Override
+    protected Identifier getValueId(Block value) {
+        return Registries.BLOCK.getId(value);
+    }
+
+    @Override
+    protected String getSearchPlaceholder() {
+        return "Search name or ID";
     }
 
     @Override

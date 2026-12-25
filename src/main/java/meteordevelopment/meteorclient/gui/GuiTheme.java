@@ -29,6 +29,7 @@ import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.Names;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.entity.EntityType;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.util.math.BlockPos;
@@ -168,6 +169,21 @@ public abstract class GuiTheme implements ISerializable<GuiTheme> {
     }
     public WItemWithLabel itemWithLabel(ItemStack stack) {
         return itemWithLabel(stack, Names.get(stack.getItem()));
+    }
+
+    /** Label rendered with Minecraft's own font; supports all languages (CJK etc.). */
+    public WLabel vanillaLabel(String text) {
+        return w(new WVanillaLabel(text));
+    }
+
+    /** Item icon + label rendered with Minecraft's own font (for translated block/item names). */
+    public WItemWithLabel vanillaItemWithLabel(ItemStack stack, String name) {
+        return w(new WItemWithLabel(stack, name, true));
+    }
+
+    /** Real entity model icon + Minecraft-font name for entity selector lists. */
+    public WEntityWithLabel entityWithLabel(EntityType<?> type, String name) {
+        return w(new WEntityWithLabel(type, name));
     }
 
     public WTexture texture(double width, double height, double rotation, Texture texture) {

@@ -685,6 +685,24 @@ public class ScriptManager extends System<ScriptManager> {
         }
     }
 
+    /**
+     * True when at least one active/running script has its own {@code debug} parameter enabled.
+     * Used to gate verbose host-side task logs (AirJump pickup, movement diagnostics, ...) so a
+     * normal run with debug off does not flood the client log.
+     */
+    public boolean isDebugLoggingEnabled() {
+        for (ScriptDefinition def : definitions.values()) {
+            ScriptModule module = def.module;
+            if (module != null && module.isActiveRaw() && module.isDebugEnabled()) return true;
+        }
+        synchronized (runtimes) {
+            for (ScriptRuntime runtime : runtimes) {
+                if (runtime.isDebugEnabled()) return true;
+            }
+        }
+        return false;
+    }
+
     /** True when at least one script module is currently active (running, paused or not). */
     public boolean hasRunningScripts() {
         for (ScriptDefinition def : definitions.values()) {

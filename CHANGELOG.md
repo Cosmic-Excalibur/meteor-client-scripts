@@ -1,6 +1,67 @@
 # Changelog
 
-本文件记录 Meteor Client Scripts 的公开版本变更。当前仅包含首个公开 alpha 版本。
+本文件记录 Meteor Client Scripts 的公开版本变更。当前包含 `v0.2.0-alpha` 与历史版本 `v0.1.0-alpha`。
+
+## [v0.2.0-alpha] - 2026-12-25
+
+**第二个公开 alpha 版本（预发布）。** 基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），在 `v0.1.0-alpha` 基础上改进方块/实体选择器、Baritone 步进与自定义速度的边缘处理，并精简默认日志输出。发布附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.0-alpha-scripts.zip`、`SHA256SUMS`。
+
+### 选择器与搜索
+
+- 方块设置、方块数据、方块列表选择器与实体类型选择器的名称改用 **Minecraft 自带字体**，中文等翻译名称可正常显示；此前 Meteor 自定义 GUI 字体缺字导致翻译名称空白的问题已修复。列表/分组标题（如 `Select entities`、`Animals`）与 Meteor 设置项仍为英文文案。
+- 实体选择器每行显示**真实实体模型图标**（不使用刷怪蛋）：玩家使用通用 Steve 模型；巨人复用僵尸模型；`PAINTING`、`FALLING_BLOCK`、`MARKER`、`INTERACTION` 与三类 display 实体使用可见物品回退（画、沙、屏障、草方块、物品展示框、命名牌；创建失败→屏障）。图标按 32×32 单元格缩放并用 GL scissor 裁剪到本格，只渲染可见行，不遮挡相邻行。
+- 原有搜索框（无新增输入框，占位提示 `Search name or ID`）现在同时匹配**当前语言名称与注册表 ID**：ID 搜索不区分大小写，支持不带命名空间的 path（`oak_planks`、`stone`、`zombie`、`zombie_villager`）和完整 ID（`minecraft:stone`、`minecraft:oak_planks`），空格按 `_` 处理（`oak planks`）；ID 匹配按精确 > 前缀 > 子串排序并排在仅名称匹配之前，名称搜索行为保留。适用于方块列表、方块设置选择器、方块数据选择器与实体类型选择器；物品等其他选择器仍仅按名称搜索。
+- 已知限制：CJK 搜索词可正确过滤结果，但搜索框本身仍使用 Meteor 自定义字体，输入的中文可能显示为空白（结果仍正常过滤）；末影龙图标较小偏暗；图标为实时渲染（未做纹理缓存，仅渲染可见行），未做 GPU 性能基准。
+
+### Step、Baritone 与移动
+
+- Step 模块与 Baritone 协同：Step 每个 tick 按“当前是否真正允许完整方块步进”同步 Baritone 的 `assumeStep`/`sprintAscends`（safe-step/active-when 关闭步进时恢复原值）；新增 `MovementStepMixin` 在可步进的 1 格上升时清除 Baritone 强制的 JUMP（水上升、跑酷与立柱保留跳跃）。Baritone 遇到 1 格完整方块可直接走上去而不再跳。
+- `desert_sand_collector.mcs` **v3.1** 新增 `useStep`（默认 `true`）：Meteor Step 已激活时始终视为启用并沿用其 `height`/`safe-step` 设置；否则 `useStep=true` 时脚本运行期间借用 Step（高度 1.0、始终生效、关闭 safe-step；不修改真实设置，停止/失败自动归还）；`useStep=false` 且 Step 未激活则禁用。脚本在约 1 格抬升时跳过主动 Air Jump；≥1.5 格高沙柱仍使用 Air Jump。
+- Step 高度 >1 的能力：实测高度 2 可一步走上 2 格平台、高度 5 可走上 5 格平台（客户端侧、无跳跃）；高度 100 对 100 格墙会被普通 Paper 服务器以 `moved too quickly` 拉回，不能依赖。Baritone 的寻路仍只规划 1 格上升，普通服务器也可能限制较大步进。
+- 速度感知的 Baritone 边缘处理：`ScriptSpeedControl` 增加同 tick 路径感知限速，在转向、变高度、下降/下落、跑酷/立柱前提前降速：特殊移动 4.5、跳跃上升/下降/转向 5.6、Step 上升 8.0 方块/秒；偏离当前移动线 >0.40 格时限制为 5.6；开放直行保持请求速度，且绝不超过请求值。原有近目标减速、振荡时撤掉 Speed 并跳一下、恢复后还原速度仍作为第二层。已在 `speed=12` 下验证 1 格墙（有/无 Step）、1 格平台接近/拾取与基线跳跃，未出现速度禁用/振荡事件；仍建议保守速度，极高速度或复杂地形可能需要降低。
+- 新增 `player.stepHeight`（只读）：当前真实自动步进高度（`getStepHeight()`；默认约 0.6，Step 或脚本借用 Step 激活时可为 1..N）。
+
+### 日志与调试
+
+- 日志精简：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度禁用/恢复、Direct walk、挖掘阶段、选铲等）不再写入客户端日志。
+- 仍会写入：`log.warn`、`log.error`；启动/参数校验错误与运行时 `fail()`/未捕获错误（除日志外，游戏中仍在聊天栏显示）；脚本模块 `[Script: <标题>] Started (<文件> v<版本>).` / `Stopped (...)` 行（带时间戳）；少量状态行（Baritone 暂停/恢复、Baritone `#stop`、脚本目录）。
+- `debug=true` 时恢复详细脚本与宿主日志；未声明 `debug` 参数的脚本只产生警告/错误与生命周期日志。
+- 内置脚本 `debug` 参数说明、[docs/SCRIPT_API.md](docs/SCRIPT_API.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md) 已同步更新；开启 `debug=true` 后日志可能包含种子与坐标，分享前请脱敏。
+
+### AutoEat 行为说明（无代码改动）
+
+- AutoEat 不会因为打开物品栏、聊天栏、Meteor 菜单或多人暂停菜单而暂停，测试中均继续进食至完成（食物恢复、槽位恢复）。
+- Baritone 已用 `#pause` 暂停时，AutoEat 仍会吃完，并保持 Baritone 暂停（不会自动恢复）。
+- 有脚本运行时 AutoEat 进食会暂停 Baritone 与脚本（`Scripts paused (Baritone paused)`），吃完后恢复；即使物品栏打开也正常吃完并恢复脚本，未出现死锁。
+- 单人游戏中暂停游戏会冻结集成服务端/世界，进食随世界一起暂停、取消暂停后继续（未单独做端到端验证；AutoEat 没有显式界面/暂停检测）。
+- 继续建议保持 `pause-baritone` 开启；行为细节与 FAQ 见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+
+### 内置脚本
+
+- `desert_sand_collector.mcs` **v3.1**：30 个参数（新增 `useStep`），保留 v3.0 的种子沙漠区域搜索、最近沙簇优先、流水线批量挖掘与脚下竖井、耐久阈值/最坏情况安全分块、备用铲切换、步行/Air Jump 拾取、向下挖沙/邻位重试、容器卸货校验、防洞穴与流体安全、正常游走无超时/卡住纠正、AutoEat/Baritone 协同等；新增 Step 协同与 1 格抬升不主动 Air Jump、速度感知的 Baritone 边缘限速、`debug` 详细日志开关。
+- 其他内置脚本仍为 **1.0**：`loot_collector.mcs`、`string_duper_repair.mcs`、`demo_module_borrow.mcs` 与 `libs/common.mcs`。
+- 公开 `scripts/` 与 jar 内置脚本使用脱敏占位默认值：`worldSeed = "0"`、`depositPos = [0, 64, 0]`、`loot_collector` 的 `pos1`/`pos2`、`string_duper_repair` 的 `pos1`/`pos2` 均为占位值，使用前需自行配置。
+
+### 升级说明
+
+- 内置脚本**不会自动覆盖**：用 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）替换脚本目录里的旧文件，再在 Scripts 页点击 **Refresh**（也可删除旧文件后重启客户端重新安装）。
+- 已导入脚本的参数设置会保留；旧版 29 个参数继续兼容，新增的 `useStep` 默认为 `true`。其他内置脚本与 `libs/common.mcs` 未变，无需替换。
+- 直接替换 jar 即可保留配置与脚本；不要同时保留原版 Meteor 或旧副本（mod id 冲突）。
+
+### 已知限制
+
+- 选择器：列表/分组标题与 Meteor 设置项仍为英文；中文搜索词能过滤结果但搜索框输入的中文可能显示为空白；实体图标为实时渲染（仅可见行），玩家为通用 Steve、末影龙图标较小偏暗、巨人复用僵尸、少数类型使用可见物品回退；未做 GPU 性能基准。
+- Step：Baritone 寻路只规划 1 格上升；高度 >1 仅具备客户端跨多格能力（2/5 格实测），普通服务器会限制较大 step-up（100 格会被 Paper `moved too quickly` 拉回），不要依赖；`useStep=true` 默认会借用 Step，不想脚本启用且 Meteor Step 未开启时需设 `useStep=false`；脚本仅在约 1 格抬升时抑制主动 Air Jump，≥1.5 格高柱仍用 Air Jump。
+- 速度限速：只在宿主同 tick 按当前/下一移动、转向、高度变化与横偏限速，不改变 Baritone 的寻路代价、落地预测或格级几何；极高 speed、连续急转或复杂地形仍可能需要降低 speed；未重跑长距离自然沙漠全流程。
+- 日志：`debug=false` 时详细进度/任务诊断不可见；开启 `debug=true` 后日志可能包含世界种子、坐标等敏感信息。
+- AutoEat：打开界面不会暂停 AutoEat；Baritone 已被 `#pause` 时 AutoEat 吃完不会自动恢复；单人暂停场景未单独验证；本次未修改 AutoEat 代码。
+- 本次验证集中于选择器、Step/速度限速、日志与 AutoEat 行为；未逐一重跑所有旧场景。`v0.1.0-alpha` 的已知限制（种子沙漠图、地表 Dijkstra 近似、`minDurability`、被沙覆盖掉落物、`speed`/Air Jump 服务端限制、容器同 tick Shift+Click、刷线机等待水冲走无超时、合成/容器范围、`os`/`http` 无沙箱、`async/await` 无并发等）仍然适用，详见下方 `v0.1.0-alpha` 条目与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+
+### 获取
+
+- 发布页：[GitHub Releases — v0.2.0-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.0-alpha)（预发布）
+- 发布附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.0-alpha-scripts.zip`、`SHA256SUMS`
+- 安装说明、脚本配置与已知问题见 [README.md](README.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
 
 ## [v0.1.0-alpha] - 2026-12-25
 

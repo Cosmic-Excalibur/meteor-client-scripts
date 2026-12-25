@@ -2,10 +2,10 @@
 
 **基于 Meteor Client 0.5.4 的 Minecraft 1.20.1 / Fabric 客户端构建，内置 MCScript 脚本模块系统与一组开箱即用的自动化脚本。**
 
-**项目版本**：`v0.1.0-alpha` · **作者**：Astrageldon114 · **许可**：GPL-3.0 · **仓库**：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)
+**项目版本**：`v0.2.0-alpha` · **作者**：Astrageldon114 · **许可**：GPL-3.0 · **仓库**：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)
 
 > [!WARNING]
-> 这是项目的**首个公开 alpha 版本**，功能、行为与文档仍可能调整。请先在单人世界或允许自动化的环境中验证，并自行承担使用风险。
+> 这是项目的**第二个公开 alpha 版本**（预发布），功能、行为与文档仍可能调整。请先在单人世界或允许自动化的环境中验证，并自行承担使用风险。
 
 ---
 
@@ -15,7 +15,7 @@
 
 - 将 `.mcs` 文本脚本导入为 Meteor 模块，像普通模块一样在 **Modules > Scripts** 中激活、绑定按键和配置参数；
 - 在独立的 **Scripts** 页面管理脚本文件（导入、启用、禁用、移除、刷新）；
-- 提供面向 Minecraft 客户端自动化的宿主 API，覆盖世界读取、种子生物群系查询、方块交互、Baritone 移动、Air Jump、物品栏、容器、合成、模块借用、系统/网络/JSON 等能力；
+- 提供面向 Minecraft 客户端自动化的宿主 API，覆盖世界读取、种子生物群系查询、方块交互、Baritone 移动与 Step 步进、Air Jump、物品栏、容器、合成、模块借用、系统/网络/JSON 等能力；
 - 随客户端内置 4 个示例/自动化脚本与一个共享库，首次启动自动安装到脚本目录。
 
 脚本是**客户端进程内的自动化逻辑**，不修改服务端，不需要服务端安装插件或模组。脚本能做什么、能否稳定工作，取决于服务器规则、反作弊、权限与世界保护；请只在允许自动化的单人世界或服务器中使用。
@@ -24,24 +24,24 @@
 
 ---
 
-## 当前版本：v0.1.0-alpha
+## 当前版本：v0.2.0-alpha
 
-`v0.1.0-alpha` 是 Meteor Client Scripts 的**首个公开 alpha 版本**，也是版本线的起点。它包含：
+`v0.2.0-alpha` 是 `v0.1.0-alpha` 之后的**第二个公开 alpha 版本（预发布）**，包含自 `v0.1.0-alpha` 以来的全部修复与改进：方块/实体选择器的 Minecraft 字体、真实实体模型图标与“名称或 ID”搜索，Step 与 Baritone 步进协同，速度感知的 Baritone 边缘处理，以及默认日志精简；`AutoEat` 行为说明与已知限制一并更新。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 | 交付物 | 说明 |
 |---|---|
 | `meteor-client-0.5.4-scripts.jar` | 构建好的客户端模组（基于 Meteor Client 0.5.4；mod id 仍为 `meteor-client`） |
-| 脚本包（`scripts/`） | 4 个内置脚本与 `libs/common.mcs`；同时已打包进 jar，首次启动自动安装 |
+| 脚本包（`scripts/`） | 4 个内置脚本与 `libs/common.mcs`；同时已打包进 jar，首次启动自动安装。发布附件为 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` |
 | 公开文档 | 本 README、[用户指南](docs/USER_GUIDE.md)、[脚本 API](docs/SCRIPT_API.md)、[架构说明](docs/ARCHITECTURE.md)、[构建指南](docs/BUILDING.md)、[变更日志](CHANGELOG.md)、[NOTICE](NOTICE.md) |
 
 - 基础版本：Meteor Client **0.5.4**
 - 游戏版本：Minecraft **1.20.1**（Fabric）
 - 构建参数：Fabric Loader `0.14.21`、Fabric API `0.84.0+1.20.1`、Yarn `1.20.1+build.1`
 - 运行环境：**Java 17**
-- 脚本版本：`desert_sand_collector.mcs` **3.0**；其余内置脚本 **1.0**
-- 发布标签：`v0.1.0-alpha`（见 [GitHub Releases](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases)）
+- 脚本版本：`desert_sand_collector.mcs` **3.1**（30 个参数，新增 `useStep`）；其余内置脚本 **1.0**
+- 发布标签：`v0.2.0-alpha`（预发布，见 [GitHub Releases](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.0-alpha)）
 
-> 项目发布版本（`v0.1.0-alpha`）与 jar 的基础版本号（`0.5.4`）是两套编号：jar 文件名中的 `0.5.4` 表示所基于的 Meteor Client 版本；游戏内模组 ID 仍为 `meteor-client`。
+> 项目发布版本（`v0.2.0-alpha`）与 jar 的基础版本号（`0.5.4`）是两套编号：jar 文件名中的 `0.5.4` 表示所基于的 Meteor Client 版本；游戏内模组 ID 仍为 `meteor-client`。
 
 ---
 
@@ -57,20 +57,24 @@
 - **模块借用（Borrow）**：脚本可临时借用其他 Meteor 模块（如 AutoEat、AutoClicker）的逻辑并覆盖其设置，而不改变模块真实的激活状态与设置；脚本结束自动解除。
 - **脚本库导入**：通过 `import "libs/common.mcs";` 复用 `scripts/libs/` 下的共享函数；支持循环导入检测、重复声明报错与库文件行号映射。
 - **Baritone 控制**：所有运行中的脚本统一响应 `#stop` / `#cancel` / `#pause` / `#resume`；暂停时冻结脚本等待与超时。
-- **AutoEat 协同**：AutoEat 的 `pause-baritone` 保持开启时，进食会暂停 Baritone 与正在运行的脚本（包括静止挖矿时），避免切槽冲突。
+- **方块/实体选择器**：方块设置、方块数据、方块列表选择器与实体类型选择器使用 Minecraft 自带字体显示翻译名称（中文不再空白）；实体行显示真实实体模型图标（非刷怪蛋），按 32×32 裁剪并只渲染可见行。原有搜索框同时匹配当前语言名称与注册表 ID（`oak_planks`、`minecraft:stone`、`zombie` 等；ID 匹配按精确 > 前缀 > 子串排序并排在仅名称匹配之前，空格按 `_` 处理），占位提示 `Search name or ID`；物品等其他选择器仍仅按名称搜索。列表/分组标题仍为英文；搜索框本身仍用 Meteor 字体，输入的中文可能显示为空白（结果仍会过滤）。
+- **Step 与 Baritone 行走**：`desert_sand_collector` v3.1 新增 `useStep`（默认 true）。Meteor Step 已激活时始终视为启用并沿用其设置；否则脚本运行期间借用 Step（高度 1.0）以让 Baritone 直接走上 1 格完整方块而不跳。脚本在 1 格抬升时跳过主动 Air Jump；高沙柱仍用 Air Jump。Step 高度 >1 仅客户端可跨多格（2/5 格实测），Baritone 只规划 1 格，普通服务器会拒绝过高步进。
+- **速度与 Baritone 边缘**：`ScriptSpeedControl` 增加同 tick 路径感知限速，在转向、变高度、下降/下落、跑酷/立柱前提前降速（Step 上升 8.0、跳跃上升/下降/转向 5.6、特殊移动 4.5；横偏 >0.40 格限 5.6）；开放直行保持请求速度且绝不超过请求。原有近目标减速/振荡回退保留；仍建议保守速度。
+- **日志与调试**：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动/速度、挖掘阶段、选铲等）不写入客户端日志；`log.warn`/`log.error`、启动/校验与运行时错误、脚本 `Started`/`Stopped`、Baritone 暂停/恢复/`#stop` 与脚本目录行仍会记录。`debug=true` 时恢复详细日志；无 `debug` 参数的脚本只产生警告/错误与生命周期日志。
+- **AutoEat 协同与行为**：`pause-baritone` 保持开启时，只要有脚本在运行（含静止挖矿），AutoEat 进食会暂停 Baritone 与脚本，结束后恢复，即使打开物品栏也如此（无死锁）。AutoEat 本身不会因打开物品栏、聊天栏、Meteor 菜单或多人暂停菜单而暂停，会继续吃完；若 Baritone 已被 `#pause` 暂停，AutoEat 吃完后不会自动恢复。单人暂停会冻结世界，进食随世界一起暂停。详见[用户指南 FAQ](docs/USER_GUIDE.md#6-常见问题)。
 
 ### 宿主 API
 
 - **世界**：方块读取、区块加载、光照、表面高度、流体安全判断、可采地表沙搜索、种子生物群系/沙漠区域、可达沙、可行走路线估计、洞坑与地下分析、实体/玩家/掉落物查询、方块与实体交互、批量挖掘、容器查找。
-- **玩家与移动**：Baritone 寻路（`moveTo` / `moveToXZ`）、短距直走（`walkTo`）、Air Jump 攀爬与拾取飞行（`airJumpTo` / `airJumpPickup`）、可选移动速度覆盖、洞穴/地下移动保护、停止与清理。
+- **玩家与移动**：Baritone 寻路（`moveTo` / `moveToXZ`）、短距直走（`walkTo`）、Air Jump 攀爬与拾取飞行（`airJumpTo` / `airJumpPickup`）、可选移动速度覆盖与速度感知边缘限速、步进高度读取（`player.stepHeight`）、洞穴/地下移动保护、停止与清理。
 - **物品栏与容器**：槽位读取/查找/交换/装备/丢弃；箱子、陷阱箱、木桶、潜影盒、漏斗、发射器、投掷器及驴/马/羊驼箱的打开、计数、取出与存入。
 - **合成**：2×2 与 3×3 工作台合成（`RecipeType.CRAFTING`）。
 - **模块管理**：查询、激活、配置、一次性运行与持续借用其他模块。
-- **系统能力**：`os`（文件/环境/子进程）、`http`（GET/POST/通用请求/下载）、`json`、`items`、`cache` 与日志/聊天输出。
+- **系统能力**：`os`（文件/环境/子进程）、`http`（GET/POST/通用请求/下载）、`json`、`items`、`cache` 与日志/聊天输出（`log.info`/`debug` 受脚本 `debug` 参数门控）。
 
 ### 内置自动化脚本
 
-- **Desert Sand Collector v3.0**：沙漠地表沙子自动采集。基于世界种子的 1.20.1 沙漠区域搜索、最近沙簇优先、流水线批量挖掘、脚下竖井下降、步行/Air Jump 掉落物拾取与向下挖沙、容器卸货校验、耐久阈值保护、防洞穴与流体安全、AutoEat/Baritone 协同。
+- **Desert Sand Collector v3.1**：沙漠地表沙子自动采集。基于世界种子的 1.20.1 沙漠区域搜索、最近沙簇优先、流水线批量挖掘、脚下竖井下降、步行/Air Jump 掉落物拾取与向下挖沙、容器卸货校验、耐久阈值保护、防洞穴与流体安全、AutoEat/Baritone 协同；新增 `useStep`（30 个参数）与 Step 协同，速度感知的 Baritone 边缘限速，`debug` 控制详细日志。
 - **Loot Collector v1.0**：从指定箱子取出目标物品；若箱子没有，则前往参考点附近最近的有箱驴处取物。
 - **String Duper Repair v1.0**：轮询并修复落水式（falling-edge）拉杆绊线刷线机，自动放线、剪切、复位拉杆。
 - **Module Borrow Demo v1.0**：演示借用 AutoEat 与 AutoClicker 并恢复其状态。
@@ -82,7 +86,7 @@
 
 | 文件 | 版本 | 作用 | 需要配置 |
 |---|---|---|---|
-| `scripts/desert_sand_collector.mcs` | **3.0** | 在 1.20.1 沙漠中自动采集地表沙子、拾取掉落物、卸入容器 | `worldSeed`、`desertY`、`depositPos`、`containerBlocks`、`minDurability` 等 |
+| `scripts/desert_sand_collector.mcs` | **3.1** | 在 1.20.1 沙漠中自动采集地表沙子、拾取掉落物、卸入容器 | `worldSeed`、`desertY`、`depositPos`、`containerBlocks`、`minDurability`、`useStep` 等（共 30 个参数） |
 | `scripts/loot_collector.mcs` | 1.0 | 从箱子或最近的有箱驴处取出指定物品 | `pos1`、`pos2`、`item` 等 |
 | `scripts/string_duper_repair.mcs` | 1.0 | 轮询并修复落水式绊线刷线机 | `pos1`、`pos2`、超时参数等 |
 | `scripts/demo_module_borrow.mcs` | 1.0 | 演示 `modules.attach` / `detachAll` 与非侵入式设置覆盖 | 可按需调整阈值与时长 |
@@ -90,7 +94,7 @@
 
 > 所有内置脚本的 `author` 元数据均为 **Astrageldon114**。
 >
-> 内置脚本中的坐标、世界种子等**默认值均为占位值**（例如 `worldSeed = "0"`、`depositPos = [0, 64, 0]`）。首次使用前必须在脚本设置页或 `.settings` 命令中改成你自己的世界/机器/存储位置。
+> 公开 `scripts/` 与 jar 内置脚本中的坐标、世界种子等**默认值均为脱敏占位值**：`worldSeed = "0"`、`depositPos = [0, 64, 0]`，`loot_collector.mcs` 的 `pos1 = [0, 64, 0]` / `pos2 = [4, 64, 0]`，`string_duper_repair.mcs` 的 `pos1 = [0, 64, 0]` / `pos2 = [1, 66, 0]`。首次使用前必须在脚本设置页或 `.settings` 命令中改成你自己的世界/机器/存储位置。
 
 ---
 
@@ -118,6 +122,7 @@
 3. **保持 Fabric 环境**：Minecraft 1.20.1、Fabric Loader 与 Fabric API 使用与上表匹配的版本；Baritone 已内嵌在 jar 中，无需额外安装。
 4. **启动游戏**：首次进入游戏后，客户端会创建脚本目录，并把内置脚本与 `libs/common.mcs` 安装到目录中（仅当文件不存在时安装，不会覆盖你已有的文件）。
 5. **打开 Scripts 页面**：在 Meteor 菜单栏点击 **Scripts**，选中脚本后点击 **Import Selected** 导入并启用。
+6. **从 v0.1.0-alpha 升级**：直接替换 jar 即可保留配置与已导入脚本。内置脚本**不会自动覆盖**：请用发布脚本包 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）替换脚本目录中的旧文件，再在 **Scripts** 页点击 **Refresh**；旧版 29 个参数设置会保留，新增的 `useStep` 默认开启。详见[版本与发布](#版本与发布)。
 
 > 请只在允许客户端自动化的环境使用。脚本不会绕过服务端权限、领地保护或反作弊；相关限制与风险见[安全与合规](#安全与合规)。
 
@@ -138,14 +143,14 @@
 - 若版本目录不存在，会回退到 `.minecraft/meteor-client/scripts/`；若该旧布局目录已存在，也会优先使用。
 - Scripts 页面**只扫描这一层**的 `.mcs` 文件，不递归子目录；`libs/` 下的库不会被列为脚本。
 - 共享库放在 `scripts/libs/`，用顶层 `import "libs/common.mcs";` 引入。
-- 内置脚本**只在缺失时安装**；不会覆盖已存在的文件。升级时如需更新内置脚本，请手动替换对应 `.mcs` 后点 **Refresh**（已导入脚本的参数设置会保留）。
+- 内置脚本**只在缺失时安装**；不会覆盖已存在的文件。从 `v0.1.0-alpha` 升级时，请用发布脚本包中的 `desert_sand_collector.mcs`（3.1）替换脚本目录里的旧文件后点 **Refresh**（或删除旧文件后重启客户端重新安装）；已导入脚本的参数设置会保留，旧版 29 个参数继续兼容，新增的 `useStep` 默认开启。其他内置脚本仍为 1.0，`libs/common.mcs` 未变，无需替换。
 - 修改主脚本或 `libs/` 下的库后，在 Scripts 页面点击 **Refresh** 重新加载（运行中的脚本会被重启）。
 
 ---
 
 ## 快速开始
 
-下面以 **Desert Sand Collector v3.0** 为例，从零跑通一次沙漠采沙。所有坐标与种子均为占位示例，请替换成你自己的数据。
+下面以 **Desert Sand Collector v3.1** 为例，从零跑通一次沙漠采沙。所有坐标与种子均为占位示例，请替换成你自己的数据。
 
 ### 1. 准备
 
@@ -171,7 +176,7 @@
 
 > 以上 `"1234567890"` 与 `[0, 64, 0]` 均为**占位示例**。请填入你自己的世界种子与存储区坐标。
 >
-> 参数名使用脚本中声明的名称（如 `worldSeed`、`depositPos`）；也可以直接在设置页修改。`worldSeed` 是字符串，请带引号；`depositPos` 是方块坐标；`minDurability` 表示“剩余耐久低于该值时不再开始新方块”，详见[用户指南](docs/USER_GUIDE.md#desert-sand-collector-v30)。
+> 参数名使用脚本中声明的名称（如 `worldSeed`、`depositPos`）；也可以直接在设置页修改。`worldSeed` 是字符串，请带引号；`depositPos` 是方块坐标；`minDurability` 表示“剩余耐久低于该值时不再开始新方块”；`useStep` 默认 `true`，运行期间借用 Meteor Step（高度 1.0）让 Baritone 直接走上 1 格完整方块，不想脚本启用 Step 时设为 `false`（Meteor Step 已激活时仍会生效）。详见[用户指南](docs/USER_GUIDE.md)中的沙漠采集器章节。
 
 ### 3. 启动
 
@@ -225,10 +230,13 @@ build/libs/meteor-client-0.5.4-scripts.jar
 ├── src/main/java/                         # 完整 Meteor Client 源码 + MCScript 实现
 │   └── meteordevelopment/meteorclient/
 │       ├── systems/scripts/lang/          # MCScript 词法/语法/解释器
-│       ├── systems/scripts/               # 脚本管理、运行时、参数、导入、Baritone 控制
-│       ├── systems/scripts/api/           # 宿主 API 与客户端 tick 任务
+│       ├── systems/scripts/               # 脚本管理、运行时、参数、导入、Baritone 控制、日志门控
+│       ├── systems/scripts/api/           # 宿主 API、客户端 tick 任务、移动速度覆盖/限速
 │       ├── systems/modules/ModuleBorrow.java
-│       └── gui/                           # Scripts 页面、详情页、多键 Bind、脚本模块设置
+│       ├── systems/modules/movement/Step.java  # Step 与 Baritone 步进协同
+│       ├── mixin/baritone/MovementStepMixin.java # 可步进上升时抑制强制跳跃
+│       ├── gui/                           # Scripts 页面、详情页、多键 Bind、选择器字体/实体图标
+│       └── utils/                         # EntityIcons / EntityIconRenderer（实体选择器图标）
 ├── src/main/resources/
 │   ├── fabric.mod.json
 │   └── assets/meteor-client/scripts/      # 打包进 jar 的内置脚本（首次启动安装）
@@ -244,24 +252,32 @@ build/libs/meteor-client-0.5.4-scripts.jar
 
 ## 版本与发布
 
-- **发布标签**：`v0.1.0-alpha`
+- **发布标签**：`v0.2.0-alpha`
 - **发布日期**：2026-12-25
-- **发布渠道**：[GitHub Releases](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases)
+- **发布类型**：公开预发布（GitHub prerelease）
+- **发布渠道**：[GitHub Releases — v0.2.0-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.0-alpha)
 - **Release 附件**：
   - `meteor-client-0.5.4-scripts.jar` —— 可直接放入 `.minecraft/mods/` 的客户端模组；
-  - `meteor-client-scripts-v0.1.0-alpha-scripts.zip` —— 脚本包（`scripts/` 目录，含 `libs/common.mcs`），与 jar 内置脚本一致，便于单独取用或审阅；
+  - `meteor-client-scripts-v0.2.0-alpha-scripts.zip` —— 脚本包（`scripts/` 目录，含 `libs/common.mcs`），与 jar 内置脚本一致，便于单独取用、审阅或升级内置脚本；
   - `SHA256SUMS` —— 上述附件的 SHA-256 校验值。
 - **源码**：完整修改版 Meteor Client 源码随仓库提供（GPL-3.0）；构建说明见 [docs/BUILDING.md](docs/BUILDING.md)。
+
+### 从 v0.1.0-alpha 升级
+
+- 直接替换 `mods/` 中的 jar；不要同时保留原版 Meteor 或旧副本（mod id 冲突）。
+- 内置脚本不会自动覆盖：用 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）覆盖脚本目录里的旧文件，再在 Scripts 页点击 **Refresh**（也可删除旧文件后重启客户端重新安装）。
+- 已导入脚本的参数设置会保留；旧版 29 个参数继续兼容，新增的 `useStep` 默认为 `true`。其他内置脚本仍为 1.0，`libs/common.mcs` 未变，无需替换。
+- 详细变更与已知限制见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 版本号说明
 
 | 名称 | 值 | 含义 |
 |---|---|---|
-| 项目发布版本 | `v0.1.0-alpha` | 本仓库的发布版本线；当前为首个 alpha |
+| 项目发布版本 | `v0.2.0-alpha` | 本仓库的发布版本线；当前为第二个公开 alpha（预发布） |
 | 基础 Meteor 版本 | `0.5.4` | 构建所基于的上游 Meteor Client 版本 |
 | 模组 ID | `meteor-client` | 与原版 Meteor Client 相同，二者不可同时安装 |
 | jar 文件名 | `meteor-client-0.5.4-scripts.jar` | 由 `build.gradle` 固定；便于识别和替换 |
-| Desert Sand Collector | `3.0` | 脚本自身版本，显示在设置页与详情页 |
+| Desert Sand Collector | `3.1` | 脚本自身版本，显示在设置页与详情页 |
 | 其他内置脚本 | `1.0` | 脚本自身版本 |
 
 后续版本将根据反馈与兼容性需要调整；API 与脚本行为在 alpha 阶段可能变化，请阅读 [CHANGELOG.md](CHANGELOG.md)。反馈问题请通过 GitHub Issues 提交，并附上 Minecraft/Fabric/Java 版本、相关日志与脚本内容（**请先移除其中的服务器地址、种子、坐标等隐私信息**）。
@@ -272,7 +288,8 @@ build/libs/meteor-client-0.5.4-scripts.jar
 
 - **仅客户端**：本模组不会修改服务端、不需要服务端插件；脚本的所有操作都以普通客户端玩家身份发送交互/移动/挖掘请求，服务端仍可拒绝。
 - **遵守规则**：请只在**允许客户端自动化**的单人世界或服务器使用。自动挖沙、自动存取容器、自动刷线机等行为可能违反部分服务器的规则；使用前请确认所在服务器政策，并自行承担风险。
-- **反作弊与服务器差异**：`speed` 移动速度覆盖、Air Jump、连续快速点击（Shift+Click）等依赖服务端接受相应移动/交互包；严格反作弊或自定义服务端可能拉回、拒绝或踢出。请从小范围、保守参数开始验证。
+- **反作弊与服务器差异**：`speed` 移动速度覆盖、Air Jump、Step 高步进（高度 >1）、连续快速点击（Shift+Click）等依赖服务端接受相应移动/交互包；严格反作弊或自定义服务端可能拉回、拒绝或踢出。请从小范围、保守参数开始验证；不要把 Step 高度设得远高于 1。
+- **日志与隐私**：默认 `debug=false` 时不会把脚本详细进度与宿主任务诊断写入客户端日志；开启 `debug=true` 后日志可能包含世界种子、坐标与操作细节。分享日志前请先移除服务器地址、种子、坐标等隐私信息。
 - **脚本权限**：脚本在客户端进程内运行，能力等同于客户端模组：`os.exec` 可执行本机命令、`os.writeFile` 可写文件、`http` 可访问网络、`os.readFile` 可读取文件。**只运行你信任的 `.mcs` 文件**；不要导入来源不明的脚本。
 - **模块借用**：`modules.attach` 会真实运行被借用模块的逻辑（如 AutoEat 进食、AutoClicker 点击），可能产生实际游戏操作与副作用；请在安全环境使用并在 overrides 中关闭不需要的副作用。
 - **备份与测试**：自动化可能因服务端规则、地形、延迟或参数错误导致误挖、误放、物品损失或角色死亡。请先备份世界、在单人/测试环境验证，并从保守参数开始。
@@ -285,11 +302,11 @@ build/libs/meteor-client-0.5.4-scripts.jar
 
 | 文档 | 内容 |
 |---|---|
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 安装、界面、脚本语言入门、内置脚本配置与行为、限制、FAQ |
-| [docs/SCRIPT_API.md](docs/SCRIPT_API.md) | 宿主 API 参考：`world`、`player`、`inv`、`container`、`craft`、`modules`、`self`、`os`、`http` 等 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 代码结构、运行模型、解释器、脚本管理、客户端任务与扩展方式 |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 安装、界面（选择器/搜索/日志）、脚本语言入门、内置脚本配置与行为、限制、FAQ |
+| [docs/SCRIPT_API.md](docs/SCRIPT_API.md) | 宿主 API 参考：`world`、`player`（含 `stepHeight`）、`inv`、`container`、`craft`、`modules`、`self`、`log`、`os`、`http` 等 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 代码结构、运行模型、解释器、脚本管理、选择器/图标、Step/速度、客户端任务与扩展方式 |
 | [docs/BUILDING.md](docs/BUILDING.md) | 环境准备、Gradle 构建、输出产物、内置脚本同步、发布检查 |
-| [CHANGELOG.md](CHANGELOG.md) | `v0.1.0-alpha` 变更内容与已知限制 |
+| [CHANGELOG.md](CHANGELOG.md) | `v0.2.0-alpha` 与 `v0.1.0-alpha` 变更内容及已知限制 |
 | [NOTICE.md](NOTICE.md) | 上游 Meteor Client 归属、修改说明与第三方组件 |
 | [LICENSE](LICENSE) | GPL-3.0 完整许可证文本 |
 

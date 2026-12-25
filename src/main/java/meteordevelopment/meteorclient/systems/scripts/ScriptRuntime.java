@@ -59,6 +59,10 @@ public final class ScriptRuntime {
         return module;
     }
 
+    public boolean isDebugEnabled() {
+        return module != null && module.isDebugEnabled();
+    }
+
     public ScriptProgram getProgram() {
         return program;
     }
@@ -253,10 +257,11 @@ public final class ScriptRuntime {
 
     private void sendError(String message) {
         try {
-            if (mc.player == null && mc.world == null) {
-                MeteorClient.LOG.error("[Script: {}] {}", module.title, message);
-                return;
-            }
+            // Script errors are always recorded in the log (even when debug is off); the chat
+            // message is still shown when in game.
+            MeteorClient.LOG.error("[Script: {}] {}", module.title, message);
+
+            if (mc.player == null && mc.world == null) return;
 
             MutableText text = Text.empty()
                 .append(Text.literal("[").formatted(Formatting.GRAY))

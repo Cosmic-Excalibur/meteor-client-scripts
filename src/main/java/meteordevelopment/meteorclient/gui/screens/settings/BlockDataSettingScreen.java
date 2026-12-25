@@ -13,6 +13,7 @@ import meteordevelopment.meteorclient.gui.widgets.input.WTextBox;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.settings.BlockDataSetting;
 import meteordevelopment.meteorclient.settings.IBlockData;
+import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.misc.IChangeable;
 import meteordevelopment.meteorclient.utils.misc.ICopyable;
 import meteordevelopment.meteorclient.utils.misc.ISerializable;
@@ -42,7 +43,7 @@ public class BlockDataSettingScreen extends WindowScreen {
 
     @Override
     public void initWidgets() {
-        WTextBox filter = add(theme.textBox("")).minWidth(400).expandX().widget();
+        WTextBox filter = add(theme.textBox("", "Search name or ID")).minWidth(400).expandX().widget();
         filter.setFocused(true);
         filter.action = () -> {
             filterText = filter.get().trim();
@@ -66,11 +67,12 @@ public class BlockDataSettingScreen extends WindowScreen {
 
         for (Block block : BLOCKS) {
             String name = Names.get(block);
-            if (!StringUtils.containsIgnoreCase(name, filterText)) continue;
+            if (!StringUtils.containsIgnoreCase(name, filterText)
+                && Utils.searchId(Registries.BLOCK.getId(block), filterText) == 0) continue;
 
             T blockData = (T) setting.get().get(block);
 
-            table.add(theme.itemWithLabel(block.asItem().getDefaultStack(), Names.get(block))).expandCellX();
+            table.add(theme.vanillaItemWithLabel(block.asItem().getDefaultStack(), Names.get(block))).expandCellX();
             table.add(theme.label((blockData != null && blockData.isChanged()) ? "*" : " "));
 
             WButton edit = table.add(theme.button(GuiRenderer.EDIT)).widget();

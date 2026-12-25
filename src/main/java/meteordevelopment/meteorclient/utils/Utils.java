@@ -254,6 +254,30 @@ public class Utils {
         return searchInWords(text, filter) > 0 || searchLevenshteinDefault(text, filter, caseSensitive) < text.length() / 2;
     }
 
+    /**
+     * Matches a registry ID against a search filter. Accepts the ID path ({@code "oak_planks"}),
+     * the full ID ({@code "minecraft:oak_planks"}), is case-insensitive, and treats spaces as
+     * underscores ({@code "oak planks"}).
+     *
+     * @return 3 for an exact match, 2 for a prefix match, 1 for a substring match, 0 for no match
+     */
+    public static int searchId(Identifier id, String filter) {
+        if (id == null || filter == null) return 0;
+
+        String f = filter.trim().toLowerCase(Locale.ROOT);
+        if (f.isEmpty()) return 0;
+
+        String spaced = f.replace(' ', '_');
+        String path = id.getPath().toLowerCase(Locale.ROOT);
+        String full = id.toString().toLowerCase(Locale.ROOT);
+
+        if (path.equals(f) || path.equals(spaced) || full.equals(f) || full.equals(spaced)) return 3;
+        if (path.startsWith(f) || path.startsWith(spaced) || full.startsWith(f) || full.startsWith(spaced)) return 2;
+        if (path.contains(f) || path.contains(spaced) || full.contains(f) || full.contains(spaced)) return 1;
+
+        return 0;
+    }
+
     public static int searchLevenshteinDefault(String text, String filter, boolean caseSensitive) {
         return levenshteinDistance(caseSensitive ? filter : filter.toLowerCase(Locale.ROOT), caseSensitive ? text : text.toLowerCase(Locale.ROOT), 1, 8, 8);
     }

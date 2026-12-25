@@ -12,6 +12,7 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalXZ;
 import meteordevelopment.meteorclient.MeteorClient;
+import meteordevelopment.meteorclient.systems.scripts.ScriptLog;
 import meteordevelopment.meteorclient.systems.scripts.ScriptRuntime;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptContext;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptHostValue;
@@ -84,6 +85,7 @@ public final class PlayerApi implements ScriptHostValue {
             case "dead" -> api.client(() -> player().isDead());
             case "alive" -> api.client(() -> player().isAlive() && !player().isDead());
             case "onGround" -> api.client(() -> player().isOnGround());
+            case "stepHeight" -> api.client(() -> (double) player().getStepHeight());
             case "sneaking" -> api.client(() -> player().isSneaking());
             case "sprinting" -> api.client(() -> player().isSprinting());
             case "usingItem" -> api.client(() -> player().isUsingItem());
@@ -552,7 +554,7 @@ public final class PlayerApi implements ScriptHostValue {
             if (p.isOnGround()) p.jump();
             resetEdgeDetector(p);
             jumpCooldown = 4;
-            MeteorClient.LOG.info("Direct walk: " + reason + " detected near a block edge (nudge " + nudgeCount + "/2); jumping forward to free the player.");
+            ScriptLog.info("Direct walk: " + reason + " detected near a block edge (nudge " + nudgeCount + "/2); jumping forward to free the player.");
         }
 
         @Override
@@ -587,7 +589,7 @@ public final class PlayerApi implements ScriptHostValue {
             // Never keep walking blindly into a cave: if this short walk crosses into an
             // underground/covered area, stop and let the caller's cave-escape logic take over.
             if (mc.world != null && (WorldApi.isPlayerUnderground(mc.world, p) || WorldApi.isPlayerCoveredUnderground(mc.world, p))) {
-                MeteorClient.LOG.info("Direct walk aborted: player entered a cave/covered underground area; stopping instead of walking deeper.");
+                ScriptLog.info("Direct walk aborted: player entered a cave/covered underground area; stopping instead of walking deeper.");
                 finish(false, p);
                 return false;
             }
@@ -886,7 +888,7 @@ public final class PlayerApi implements ScriptHostValue {
                     noProgressTicks = 0;
                 } else if (++noProgressTicks >= stuckTicks) {
                     stopHorizontal(p);
-                    MeteorClient.LOG.info("Air Jump roam stuck near (" + String.format(java.util.Locale.ROOT, "%.2f", p.getX()) + "," + String.format(java.util.Locale.ROOT, "%.2f", p.getZ()) + ") for " + noProgressTicks + " tick(s); aborting so the script can switch to a Baritone route.");
+                    ScriptLog.info("Air Jump roam stuck near (" + String.format(java.util.Locale.ROOT, "%.2f", p.getX()) + "," + String.format(java.util.Locale.ROOT, "%.2f", p.getZ()) + ") for " + noProgressTicks + " tick(s); aborting so the script can switch to a Baritone route.");
                     finish(false);
                     return false;
                 }
@@ -1075,7 +1077,7 @@ public final class PlayerApi implements ScriptHostValue {
 
             if (ticks >= timeoutTicks) {
                 stopHorizontal(p);
-                MeteorClient.LOG.info("AirJump pickup timed out at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + ").");
+                ScriptLog.info("AirJump pickup timed out at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + ").");
                 finish(false);
                 return false;
             }
@@ -1090,13 +1092,13 @@ public final class PlayerApi implements ScriptHostValue {
                 cruiseY = configuredCruiseY != null ? configuredCruiseY : auto;
                 maxCruiseY = Math.max(cruiseY, Math.max(p.getY(), dropY)) + maxLift;
                 initialized = true;
-                MeteorClient.LOG.info("AirJump pickup: target=(" + f(targetX) + "," + f(dropY) + "," + f(targetZ) + "), start=(" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), pathMaxSurface=" + f(pathMaxSurface) + ", cruiseY=" + f(cruiseY) + ", maxCruiseY=" + f(maxCruiseY) + ", landingJump=" + landingJump + ", speed=" + f(speed) + " b/t.");
+                ScriptLog.info("AirJump pickup: target=(" + f(targetX) + "," + f(dropY) + "," + f(targetZ) + "), start=(" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), pathMaxSurface=" + f(pathMaxSurface) + ", cruiseY=" + f(cruiseY) + ", maxCruiseY=" + f(maxCruiseY) + ", landingJump=" + landingJump + ", speed=" + f(speed) + " b/t.");
             }
 
             // Never fly into a cave/covered area: abort and let the script's cave-escape logic run.
             if (WorldApi.isPlayerUnderground(w, p) || WorldApi.isPlayerCoveredUnderground(w, p)) {
                 stopHorizontal(p);
-                MeteorClient.LOG.info("AirJump pickup aborted: player entered a cave/covered underground area.");
+                ScriptLog.info("AirJump pickup aborted: player entered a cave/covered underground area.");
                 finish(false);
                 return false;
             }
@@ -1108,7 +1110,7 @@ public final class PlayerApi implements ScriptHostValue {
             if (!descending) {
                 if (hd <= alignRange) {
                     descending = true;
-                    MeteorClient.LOG.info("AirJump pickup: aligned at XZ (" + f(p.getX()) + "," + f(p.getZ()) + "), hd=" + f(hd) + "; descending from y=" + f(p.getY()) + " (dropY=" + f(dropY) + ").");
+                    ScriptLog.info("AirJump pickup: aligned at XZ (" + f(p.getX()) + "," + f(p.getZ()) + "), hd=" + f(hd) + "; descending from y=" + f(p.getY()) + " (dropY=" + f(dropY) + ").");
                 } else {
                     // Straight-line shortest XZ route: steer directly at the drop block centre.
                     double step = Math.min(speed, Math.max(0.02, hd * 0.5));
@@ -1128,7 +1130,7 @@ public final class PlayerApi implements ScriptHostValue {
                         cruiseY = Math.min(maxCruiseY, cruiseY + 1.5);
                         lastLiftTick = ticks;
                         if (cruiseY > old + 0.01) {
-                            MeteorClient.LOG.info("AirJump pickup: obstacle ahead at cruise height, raising cruiseY " + f(old) + " -> " + f(cruiseY) + " (max " + f(maxCruiseY) + ").");
+                            ScriptLog.info("AirJump pickup: obstacle ahead at cruise height, raising cruiseY " + f(old) + " -> " + f(cruiseY) + " (max " + f(maxCruiseY) + ").");
                         }
                     }
 
@@ -1155,12 +1157,12 @@ public final class PlayerApi implements ScriptHostValue {
             if (landingJump && !landingJumpDone && !p.isOnGround() && p.getVelocity().y < 0 && p.getY() - groundY <= 1.7) {
                 p.jump();
                 landingJumpDone = true;
-                MeteorClient.LOG.info("AirJump pickup: landing jump at y=" + f(p.getY()) + " (" + f(p.getY() - groundY) + " above groundY=" + f(groundY) + ") to reset fall damage.");
+                ScriptLog.info("AirJump pickup: landing jump at y=" + f(p.getY()) + " (" + f(p.getY() - groundY) + " above groundY=" + f(groundY) + ") to reset fall damage.");
             }
 
             if (p.isOnGround()) {
                 stopHorizontal(p);
-                MeteorClient.LOG.info("AirJump pickup: landed at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), hd=" + f(hd) + ", landingJump=" + landingJumpDone + ", landingJumpAllowed=" + landingJump + ".");
+                ScriptLog.info("AirJump pickup: landed at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), hd=" + f(hd) + ", landingJump=" + landingJumpDone + ", landingJumpAllowed=" + landingJump + ".");
                 finish(true);
                 return false;
             }
@@ -1254,7 +1256,7 @@ public final class PlayerApi implements ScriptHostValue {
                 return true;
             });
             if (!Boolean.TRUE.equals(allowedToStart)) {
-                MeteorClient.LOG.info("Movement not started: player is underground/in a cave; escaping to open sky first.");
+                ScriptLog.info("Movement not started: player is underground/in a cave; escaping to open sky first.");
                 return false;
             }
             started = true;
@@ -1295,7 +1297,7 @@ public final class PlayerApi implements ScriptHostValue {
                     });
 
                     if (!allowUnderground && (state.underground || state.cave)) {
-                        MeteorClient.LOG.info("Movement aborted: player entered a cave/covered underground area; stopping here instead of going deeper.");
+                        ScriptLog.info("Movement aborted: player entered a cave/covered underground area; stopping here instead of going deeper.");
                         abortedUnderground = true;
                         break;
                     }
@@ -1369,7 +1371,7 @@ public final class PlayerApi implements ScriptHostValue {
                             lastY = state.y;
                             lastZ = state.z;
                             lastMoveTick = now;
-                            MeteorClient.LOG.info("Script speed restored after recovery (moved " + String.format(java.util.Locale.ROOT, "%.2f", recovered) + " blocks from the stuck spot); resuming the user's speed setting (" + String.format(java.util.Locale.ROOT, "%.2f", speed) + " b/s).");
+                            ScriptLog.info("Script speed restored after recovery (moved " + String.format(java.util.Locale.ROOT, "%.2f", recovered) + " blocks from the stuck spot); resuming the user's speed setting (" + String.format(java.util.Locale.ROOT, "%.2f", speed) + " b/s).");
                         }
                     }
 
@@ -1418,7 +1420,7 @@ public final class PlayerApi implements ScriptHostValue {
                                         });
                                     } catch (Throwable ignored) {
                                     }
-                                    MeteorClient.LOG.info("Script speed disabled for this movement (no net progress / oscillation); jumping to free the player and continuing with normal Baritone speed.");
+                                    ScriptLog.info("Script speed disabled for this movement (no net progress / oscillation); jumping to free the player and continuing with normal Baritone speed.");
                                 } else if (stallTicks > 0 || speed > 0) {
                                     break;
                                 }

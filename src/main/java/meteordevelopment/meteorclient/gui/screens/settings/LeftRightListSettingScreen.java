@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.gui.widgets.pressable.WPressable;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.utils.Utils;
 import net.minecraft.registry.Registry;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.Pair;
 
 import java.util.ArrayList;
@@ -44,7 +45,7 @@ public abstract class LeftRightListSettingScreen<T> extends WindowScreen {
     @Override
     public void initWidgets() {
         // Filter
-        filter = add(theme.textBox("")).minWidth(400).expandX().widget();
+        filter = add(theme.textBox("", getSearchPlaceholder())).minWidth(400).expandX().widget();
         filter.setFocused(true);
         filter.action = () -> {
             filterText = filter.get().trim();
@@ -63,9 +64,8 @@ public abstract class LeftRightListSettingScreen<T> extends WindowScreen {
         WTable left = abc(pairs -> registry.forEach(t -> {
             if (skipValue(t) || collection.contains(t)) return;
 
-            int words = Utils.searchInWords(getValueName(t), filterText);
-            int diff = Utils.searchLevenshteinDefault(getValueName(t), filterText, false);
-            if (words > 0 || diff <= getValueName(t).length() / 2) pairs.add(new Pair<>(t, -diff));
+            int score = searchScore(t, getValueName(t));
+            if (score != Integer.MIN_VALUE) pairs.add(new Pair<>(t, score));
         }), true, t -> {
             addValue(registry, t);
 
@@ -80,9 +80,8 @@ public abstract class LeftRightListSettingScreen<T> extends WindowScreen {
             for (T value : collection) {
                 if (skipValue(value)) continue;
 
-                int words = Utils.searchInWords(getValueName(value), filterText);
-                int diff = Utils.searchLevenshteinDefault(getValueName(value), filterText, false);
-                if (words > 0 || diff <= getValueName(value).length() / 2) pairs.add(new Pair<>(value, -diff));
+                int score = searchScore(value, getValueName(value));
+                if (score != Integer.MIN_VALUE) pairs.add(new Pair<>(value, score));
             }
         }, false, t -> {
             removeValue(registry, t);
@@ -135,6 +134,36 @@ public abstract class LeftRightListSettingScreen<T> extends WindowScreen {
         if (table.cells.size() > 0) cell.expandX();
 
         return table;
+    }
+
+    /**
+     * Returns the ID searched in addition to the localized name, or null when this screen does not
+     * support ID search. Block lists override this with the block registry ID.
+     */
+    protected Identifier getValueId(T value) {
+        return null;
+    }
+
+    /** Optional placeholder shown in the existing search box; null keeps it blank. */
+    protected String getSearchPlaceholder() {
+        return null;
+    }
+
+    /**
+     * Name search keeps the original word/Levenshtein behaviour; ID matches are ranked above
+     * name-only matches (exact ID > prefix > substring) so typing an ID (with or without the
+     * "minecraft:" namespace) finds it directly in the same search box.
+     */
+    private int searchScore(T value, String name) {
+        int words = Utils.searchInWords(name, filterText);
+        int diff = Utils.searchLevenshteinDefault(name, filterText, false);
+        boolean nameMatch = words > 0 || diff <= name.length() / 2;
+
+        Identifier id = getValueId(value);
+        int idScore = id == null ? 0 : Utils.searchId(id, filterText);
+
+        if (!nameMatch && idScore == 0) return Integer.MIN_VALUE;
+        return idScore > 0 ? 1000 + idScore : -diff;
     }
 
     protected boolean includeValue(T value) {

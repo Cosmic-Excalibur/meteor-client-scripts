@@ -502,7 +502,9 @@ public final class ScriptApi {
         public Object getMember(String name, ScriptContext ctx) {
             return switch (name) {
                 case "info" -> (ScriptNativeFunction) (args, c) -> {
-                    MeteorClient.LOG.info("[Script: {}] {}", module.title, format(args));
+                    // Verbose info logging is opt-in through the script's debug parameter; errors
+                    // and warnings below are always written.
+                    if (runtime.isDebugEnabled()) MeteorClient.LOG.info("[Script: {}] {}", module.title, format(args));
                     return null;
                 };
                 case "warn", "warning" -> (ScriptNativeFunction) (args, c) -> {
@@ -514,7 +516,7 @@ public final class ScriptApi {
                     return null;
                 };
                 case "debug" -> (ScriptNativeFunction) (args, c) -> {
-                    MeteorClient.LOG.debug("[Script: {}] {}", module.title, format(args));
+                    if (runtime.isDebugEnabled()) MeteorClient.LOG.info("[Script: {}] {}", module.title, format(args));
                     return null;
                 };
                 default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on log (available: info(), warn(), error(), debug())");

@@ -1,6 +1,6 @@
 # Meteor Client Scripts 用户指南
 
-> 适用版本：项目 `v0.1.0-alpha` · 基础版本 Meteor Client 0.5.4 · Minecraft 1.20.1 / Fabric
+> 适用版本：项目 `v0.2.0-alpha` · 基础版本 Meteor Client 0.5.4 · Minecraft 1.20.1 / Fabric
 >
 > 作者：Astrageldon114 · 许可：GPL-3.0
 
@@ -16,7 +16,7 @@
 2. 将发布包中的 `meteor-client-0.5.4-scripts.jar` 放入 `.minecraft/mods/`。
    - **不要同时保留**原版 `meteor-client-0.5.4.jar` 与本 jar：两者 mod id 都是 `meteor-client`，会冲突。
 3. 保持 Fabric 环境匹配：Minecraft 1.20.1、Fabric Loader、Fabric API（版本见 README 的“环境要求”）；Baritone 已内嵌在 jar 中。
-4. 启动游戏并进入世界。首次启动时，客户端会创建脚本目录，并在文件不存在时安装 4 个内置脚本与 `libs/common.mcs`。
+4. 启动游戏并进入世界。首次启动时，客户端会创建脚本目录，并在文件不存在时安装 4 个内置脚本与 `libs/common.mcs`。从 `v0.1.0-alpha` 升级时直接替换 jar 即可；内置脚本不会自动覆盖，`desert_sand_collector.mcs` 需手动替换为 3.1（见 §1.2）。
 
 > 本模组只运行在客户端，不要求服务端安装插件或模组。脚本的所有操作以普通玩家身份发送交互/移动/挖掘请求，服务端仍可拒绝。请只在允许客户端自动化的单人世界或服务器使用。
 
@@ -37,7 +37,7 @@
 - 若 `gameDir/versions/<mcVersion>/` 不存在，会退回 `gameDir/meteor-client/scripts/`；若该目录已存在，也会优先使用。
 - **只扫描这一层**的 `.mcs` 文件，不递归子目录；`libs/` 下的库不会出现在脚本列表里。
 - 共享库放在 `scripts/libs/`，由脚本用顶层 `import "libs/common.mcs";` 引入。
-- 内置脚本**只在文件缺失时安装**，不会覆盖已有文件。升级后如需更新内置脚本，手动替换 `.mcs`（或删除旧文件后重启）并点 **Refresh**；已导入脚本的参数设置会保留。
+- 内置脚本**只在文件缺失时安装**，不会覆盖已有文件。从 `v0.1.0-alpha` 升级时，请用发布脚本包 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）替换脚本目录里的旧文件后点 **Refresh**（或删除旧文件后重启客户端重新安装）；已导入脚本的参数设置会保留，旧版 29 个参数继续兼容，新增的 `useStep` 默认开启。其他内置脚本仍为 1.0，`libs/common.mcs` 未变，无需替换。
 - 修改主脚本或 `libs/` 下的库后，在 **Scripts** 页面点击 **Refresh** 重新加载；运行中的脚本会被重启。
 
 ---
@@ -87,10 +87,13 @@ Modules 页面新增 **Scripts** 分类；每个“已导入且启用”的脚�
 .settings "script:desert_sand_collector" worldSeed "1234567890"
 .settings "script:desert_sand_collector" desertY 256
 .settings "script:desert_sand_collector" minDurability 100
+.settings "script:desert_sand_collector" useStep false
 .toggle "script:desert_sand_collector"
 ```
 
 > `worldSeed` 是字符串（请加引号）；`depositPos` 等坐标参数建议直接使用设置页的 `Click` / `Set Here` 按钮设置。修改参数不会自动重启正在运行的脚本；重新激活后生效（或由脚本自行读取 `params`）。
+>
+> `useStep` 的语义、Step 高度上限与 1 格台阶行为见 §4.3.8；方块/实体选择器的字体、图标与搜索见 §2.6。
 
 ### 2.4 Baritone 控制（所有脚本生效）
 
@@ -105,6 +108,7 @@ Modules 页面新增 **Scripts** 分类；每个“已导入且启用”的脚�
 - 暂停状态通过每 tick 轮询 Baritone 的暂停状态同步；因此 AutoEat / AutoGap 的 `pause-baritone`、宏、chatControl 等任何来源的 Baritone 暂停也会暂停脚本。
 - 暂停期间 `sleep`、客户端调用、`world.mine`/`mineBatch`、`airJumpTo` 与 Baritone 移动都冻结；`#stop`/`#cancel` 随时可停止被暂停的脚本。
 - 脚本运行到 `main()` 结束、出错、玩家死亡、断线或手动停用时自动清理本次脚本触发的移动/破坏/速度覆盖，并解除借用模块。
+- 有脚本运行时，AutoEat 进食会暂停 Baritone 与脚本并在吃完后恢复（即使物品栏打开）；AutoEat 本身不受打开界面影响、也不会自动恢复手动 `#pause` 的 Baritone，详见 §6 FAQ。
 
 ### 2.5 多键 Bind
 
@@ -112,6 +116,16 @@ Modules 页面新增 **Scripts** 分类；每个“已导入且启用”的脚�
 - 左/右 Ctrl、Alt、Shift、Super 严格区分（`Left Control` ≠ `Right Control`）。
 - 支持 `Toggle on bind release`（松开组合键时切换）与 Chat Feedback。
 - 每条绑定单独一行，可添加/清除/重置。
+
+### 2.6 方块与实体选择器（字体、图标与搜索）
+
+方块设置选择器、方块数据选择器、方块列表选择器（如 `containerBlocks`）与实体类型选择器已改进：
+
+- **名称字体**：方块与实体名称改用 Minecraft 自带字体渲染，中文等翻译名称可正常显示（不再因 Meteor 自定义字体缺字而空白）。列表/分组标题（如 `Select entities`、`Animals`）与 Meteor 设置项仍为英文文案。
+- **实体图标**：实体选择器每行显示**真实实体模型图标**，不使用刷怪蛋：玩家为通用 Steve 模型；巨人复用僵尸模型；`PAINTING`、`FALLING_BLOCK`、`MARKER`、`INTERACTION` 与三类 display 实体使用可见物品回退（画、沙、屏障、草方块、物品展示框、命名牌；创建失败时为屏障）。图标按 32×32 单元格缩放并裁剪到本格，只渲染可见行，不会遮挡相邻行。
+- **搜索框**：仍为原有搜索框（没有新增输入框），占位提示 `Search name or ID`，同时匹配**当前语言名称与注册表 ID**。ID 搜索不区分大小写，支持不带命名空间的 path（`oak_planks`、`stone`、`zombie`、`zombie_villager`）与完整 ID（`minecraft:stone`、`minecraft:oak_planks`），空格视为下划线（`oak planks`）。ID 匹配按精确 > 前缀 > 子串排序并排在仅名称匹配之前；名称搜索保留原有行为。
+- **适用范围**：方块设置选择器、方块数据选择器、方块列表选择器与实体类型选择器；物品列表等其他选择器仍只按名称搜索。
+- **已知限制**：中文等 CJK 搜索词能正确过滤结果，但搜索框本身仍由 Meteor 自定义字体绘制，输入的中文可能显示为空白（结果仍会过滤）。ID 匹配只做精确/前缀/子串匹配，不做拼写模糊纠错。实体图标为实时渲染（未做纹理缓存），末影龙图标较小偏暗；图标只在可见行渲染，未做大范围 GPU 性能基准。
 
 ---
 
@@ -164,10 +178,17 @@ sleep(ticks)  sleepMillis(ms)  pos/blockPos  vec/vec3  fail  assert
 
 ### 3.4 错误处理
 
-- 未捕获的错误、`fail(msg)`、`assert` 失败会在聊天栏显示 `[Meteor] [脚本名] 错误消息 + 调用栈`，模块自动取消激活，不会让客户端崩溃。
+- 未捕获的错误、`fail(msg)`、`assert` 失败会在聊天栏显示 `[Meteor] [脚本名] 错误消息 + 调用栈`，模块自动取消激活，不会让客户端崩溃；错误同时**始终写入客户端日志**（即使 `debug=false`）。
 - 错误可由 `try/catch` 捕获（`catch (e)` 中 `e` 为消息字符串）；`finally` 总会执行。
 - 取消（手动停用、`self.disable()`、死亡、断线）不会被 `try/catch` 捕获。
 - 常见错误：`Block at X, Y, Z is out of reach (move closer)`、`Chunk at ... is not loaded`、`Refusing to mine ...: removing it could release an adjacent fluid.`、工具/模块/容器相关错误等。
+
+### 3.5 日志与调试
+
+- 详细诊断日志由脚本的 `debug` 参数（若脚本声明）控制，默认 `false`：`log.info`、`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度禁用/恢复、Direct walk、挖掘阶段、选铲等）**不会**写入客户端日志。
+- 无论 `debug` 是否开启，以下内容仍会记录：`log.warn`、`log.error`；启动/参数校验错误与运行时 `fail()`/未捕获错误（除日志外，游戏中仍在聊天栏显示）；脚本模块 `[Script: <标题>] Started (<文件> v<版本>).` / `Stopped (...)` 行（带时间戳）；少量状态行（Baritone 暂停/恢复、Baritone `#stop`、脚本目录）。
+- 将 `debug` 设为 `true` 可恢复详细脚本与宿主日志；未声明 `debug` 参数的脚本只产生警告/错误与生命周期日志。
+- `chat.*` 消息不受 `debug` 影响，游戏中仍会显示在聊天栏；需要向玩家展示的结果（如“已存入 N 个沙”）应使用 `chat.*`，`log.info` 仅作为调试日志。开启 `debug=true` 后日志可能包含世界种子、坐标等敏感信息，分享前请先脱敏。
 
 ---
 
@@ -189,9 +210,9 @@ sleep(ticks)  sleepMillis(ms)  pos/blockPos  vec/vec3  fail  assert
 - 每次取物都校验数量；背包空间不足、容器打不开、没有带箱驴、目标物品不存在、移动/打开重试耗尽等都会在聊天栏报错并停止。
 - 需要在设置页把 `pos1` / `pos2` 改为你自己的箱子与驴所在位置。
 
-### 4.3 `desert_sand_collector.mcs` — 沙漠沙子采集器（3.0）
+### 4.3 `desert_sand_collector.mcs` — 沙漠沙子采集器（3.1）
 
-在沙漠中用**效率 V 的钻石铲或下界合金铲**自动收集地表沙并存入容器。激活前必须满足：玩家在沙漠群系、种子沙漠图与当前高度一致、背包中有满足 `minDurability` 的效率 V 铲子且未被占用/死亡。
+在沙漠中用**效率 V 的钻石铲或下界合金铲**自动收集地表沙并存入容器。激活前必须满足：玩家在沙漠群系、种子沙漠图与当前高度一致、背包中有满足 `minDurability` 的效率 V 铲子且未被占用/死亡。3.1 新增 `useStep`（与 Baritone 步进协同）、速度感知的 Baritone 边缘限速与 `debug` 日志门控。
 
 #### 4.3.1 首次使用前的配置
 
@@ -203,8 +224,9 @@ sleep(ticks)  sleepMillis(ms)  pos/blockPos  vec/vec3  fail  assert
    - `containerBlocks`：默认为箱子、陷阱箱、木桶与全部 17 种潜影盒；需要时可在方块选择器中加入漏斗、发射器、投掷器。
 3. 在 `depositRadius` 范围内放好容器；建议准备至少一把备用效率 V 铲子。
 4. 推荐开启 Meteor 的 `AutoEat` 并保持其 `pause-baritone` 开启（避免进食时切槽冲突）；`NoFall` 可选。
+5. 步进：默认 `useStep=true`，脚本运行期间借用 Meteor Step（高度 1.0）以便 Baritone 直接走上 1 格完整方块；Meteor Step 已激活时沿用其设置并始终生效。不想脚本启用 Step 时设 `useStep=false`（Step 已激活时仍会生效）；不要把 Step 高度当成爬柱手段，详见 §4.3.8。
 
-#### 4.3.2 参数（29 个）
+#### 4.3.2 参数（30 个）
 
 | 分组 | 参数与默认值 | 说明 |
 |---|---|---|
@@ -213,14 +235,15 @@ sleep(ticks)  sleepMillis(ms)  pos/blockPos  vec/vec3  fail  assert
 | 容器 | `depositPos`（`[0, 64, 0]`，占位符）、`depositRadius`（8）、`containerBlocks`（20 种默认容器） | `depositPos` 为存放入口；`depositRadius` 内选中容器都会被填满；`containerBlocks` 是 Meteor 方块选择器，默认 20 种（箱/陷阱箱/木桶+全部潜影盒），可加漏斗/发射器/投掷器 |
 | 缓存 | `persistCache`（true）、`cacheLifetime`（5） | 每个连通沙漠区域记录已检查格；每次激活生命周期 +1，达到 `cacheLifetime` 清除；`persistCache=false` 时仅用内存缓存 |
 | 节奏 | `mineInterval`（0）、`pickupInterval`（0）、`stageInterval`（0）、`operationInterval`（0） | 额外间隔 tick，默认 0（最快）；竖直挖沙固定 0；`mineInterval` 只作用于水平清沙批次；`operationInterval` 作用于移动/开箱/存入等操作之间 |
-| Air Jump/速度 | `useAirJump`（true）、`airJumpBurstTicks`（50）、`airJumpRecoverTicks`（10）、`airJumpRoam`（true）、`airJumpRoamMaxDistance`（24）、`noFall`（false）、`speed`（0.0） | `useAirJump` 控制 Air Jump 及智能拾取；`airJumpBurstTicks`/`airJumpRecoverTicks` 为 Burst 循环（50/10，位于服务器浮空踢出阈值之下）；`airJumpRoam`/`airJumpRoamMaxDistance` 控制游走高台/高沙柱抄近路；`noFall` 在拾取时临时启用 No Fall；`speed` 为可选移速（格/秒，0=关，1..20，作用于地面与空中游走/飞行） |
-| 调试 | `debug`（false） | 输出更多诊断日志 |
+| Air Jump/速度 | `useAirJump`（true）、`airJumpBurstTicks`（50）、`airJumpRecoverTicks`（10）、`airJumpRoam`（true）、`airJumpRoamMaxDistance`（24）、`noFall`（false）、`speed`（0.0） | `useAirJump` 控制 Air Jump 及智能拾取；`airJumpBurstTicks`/`airJumpRecoverTicks` 为 Burst 循环（50/10，位于服务器浮空踢出阈值之下）；`airJumpRoam`/`airJumpRoamMaxDistance` 控制游走高台/高沙柱抄近路；`noFall` 在拾取时临时启用 No Fall；`speed` 为可选移速（格/秒，0=关，1..20，作用于地面与空中游走/飞行；Baritone 边缘/转向会提前限速，见 §4.3.7） |
+| 步进 | `useStep`（true） | 启用 1 格完整方块步进；Meteor Step 已激活时始终生效并沿用其设置；`useStep=false` 且 Step 未激活时禁用；详见 §4.3.8 |
+| 调试 | `debug`（false） | 写入详细诊断日志（脚本 `log.info` 与宿主任务日志）；为 false 时只记录警告/错误、启动/停止与少量状态行（见 §3.5） |
 
 #### 4.3.3 搜索与游走
 
 - **种子沙漠图**：`world.seedBiome` / `world.desertRegion` 以 1.20.1 原版 multi-noise 逻辑由种子离线判定生物群系（不需要区块已加载）；粗网格 BFS 得到连通沙漠区域。种子或 `desertY` 填错会判定为“不在沙漠”并报错。
 - **最近优先 + 触及即挖**：每轮先检查地下/坑；只要触及范围内存在合格地表沙就立即进入挖掘。否则扫描 `scanRadius` 内的合格沙并按 8×8 分簇，只按“离玩家最近”选簇（沙更多只在距离相同时作为 tie-break）。
-- **接近**：定位到沙柱侧下方地面，不定位沙顶；移动过程中一旦有合格沙进入触及范围立刻停止寻路并开挖。目标地面更高/Baritone 卡住时可用 Air Jump 抄近路或兜底。
+- **接近**：定位到沙柱侧下方地面，不定位沙顶；移动过程中一旦有合格沙进入触及范围立刻停止寻路并开挖。目标地面更高/Baritone 卡住时可用 Air Jump 抄近路或兜底。**1 格台阶**：Step 可用时（`useStep=true` 或 Meteor Step 已激活），Baritone 会直接走上 1 格完整方块而不跳，脚本也会跳过约 1 格抬升的主动 Air Jump；更高的沙柱/高台仍可能用 Air Jump 抄近路（≥1.5 格，见 §4.3.8）。
 - **合格沙**：列顶为沙的连续沙层，或列顶非沙时向下最多 40 格内找到的、顶部/侧面有露天空气的沙层；孤立悬浮沙石下方不算露天；流体不安全（3×3×3 邻域有流体、沙柱塌落可能释放流体、沙层上方 ≤8 格隔空气有流体）一律不挖。
 - **搜索/接近/存沙点/容器走位都没有时间上限**：只有玩家在同一处持续停留约 7 秒（140 tick）时，才做位置修正（头顶/墙角被堵先脱困；否则跳一下并往侧/后方空地挪一格；再不行 Air Jump），每次修正重新计时，最多 2 次；仍几乎不动才报 `Stuck while roaming near (...) ...`。`searchTimeout` 只用于脱困/出口行走与局部容器移动。
 
@@ -254,12 +277,20 @@ sleep(ticks)  sleepMillis(ms)  pos/blockPos  vec/vec3  fail  assert
 - 只有**所有选中容器**都确认放不下沙且背包仍满时才正常停止；打不开/仍有余量的容器会报错停止，不会假报“全部满”。
 - 未选中或超出 `depositRadius` 的容器会记录并跳过。
 
-#### 4.3.7 Air Jump、洞穴与速度
+#### 4.3.7 Air Jump、Step、洞穴与速度
 
 - **Air Jump**：快速 Burst 循环（默认连续跳 50 tick、停跳恢复 10 tick 以产生下落包重置服务器浮空计数），用于爬高、脱困、游走/接近与拾取；只在向上/卡住时使用，绝不用于向下。
+- **Step 与 1 格台阶**：`useStep=true`（默认）且 Meteor Step 未激活时，脚本运行期间借用 Meteor Step（高度 1.0、始终生效、关闭 safe-step；不修改你的 Step 真实设置，停止/失败自动归还）；若 Meteor Step 已激活，则沿用其 `height`/`safe-step` 设置且始终视为启用。Step 会同步 Baritone 的 `assumeStep`/`sprintAscends`，并在真正可步进时清除被强制的 JUMP，因此 Baritone 遇到 1 格完整方块会直接走上去而不跳；脚本也会跳过约 1 格抬升的主动 Air Jump。高沙柱仍用 Air Jump（见 §4.3.8）。
 - **洞穴安全**：进入洞穴/地下时移动立即中止并走回最近露天出口或坑沿；找不到出口则报错停止；深沙柱/深竖井/坑底不做下降；掉落物与沙柱筛选会忽略深/洞穴目标。
-- **`speed`（格/秒，0=关，1..20）**：按 Meteor Speed Vanilla 风格的水平速度覆盖，作用于地面游走/接近/存沙点/直走拾取与空中 Air Jump 飞行；挖矿/挖沙柱不受影响。速度过高时直走会按距离自适应减速，Baritone 在目标附近限速；在方块边缘振荡时会临时撤掉 Speed 并跳一下，随后**沿原路线方向**继续前进；问题恢复（离开卡点 ≥1.5 格且 ≥8 tick）后自动换回你设置的 `speed`。严格反作弊服务器可能拉回或拒绝，建议从保守值开始。
-- **AutoEat**：保持 `auto-eat` 的 `pause-baritone` 开启（默认开启）。脚本运行期间 AutoEat 开吃会暂停 Baritone 与脚本（包括静止挖矿时），吃完恢复，避免切铲/切食物冲突。
+- **`speed`（格/秒，0=关，1..20）**：按 Meteor Speed Vanilla 风格的水平速度覆盖，作用于地面游走/接近/存沙点/直走拾取与空中 Air Jump 飞行；挖矿/挖沙柱不受影响。Baritone 的移动判定（对齐阈值、落地预测、上升/下落时机、跑酷/立柱）按原版速度设计，因此脚本会在同一 tick 读取当前/下一 Baritone 移动并提前限速：跑酷/立柱/下落 ≤4.5，下降/转向/跳跃上升 ≤5.6，Step 上升 ≤8.0 格/秒；偏离当前移动线 >0.40 格时 ≤5.6；开放直行保持请求速度，且绝不超过请求值。原有近目标减速、振荡时撤掉 Speed 并跳一下、恢复后还原速度仍保留；恢复条件为离开卡点 ≥1.5 格且 ≥8 tick。仍建议从保守值开始；极高速度、连续急转或复杂地形可能需要降低 `speed`。严格反作弊服务器可能拉回或拒绝。
+- **AutoEat**：保持 `auto-eat` 的 `pause-baritone` 开启（默认开启）。脚本运行期间 AutoEat 开吃会暂停 Baritone 与脚本（包括静止挖矿时），吃完恢复，避免切铲/切食物冲突；即使打开物品栏/聊天栏也不会中止进食或造成死锁。AutoEat 本身不受打开界面影响，也不会恢复你手动 `#pause` 的 Baritone；详见 §6 FAQ。
+
+#### 4.3.8 Step 高度与限制
+
+- **`useStep` 判定**：只要 `useStep=true`、脚本已借用 Step，或 Meteor `Step` 模块已激活，步进就视为启用；Meteor Step 已激活时无论 `useStep` 取何值都生效并沿用其设置。
+- **Step 高度 >1**：Meteor Step 的 `height` 大于 1 时，客户端确实能一次跨多格——实测高度 2 可一步走上 2 格平台、高度 5 可走上 5 格平台（客户端侧、无跳跃）。但高度 100 对 100 格墙会被普通 Paper 服务器以 `moved too quickly` 拉回，不能依赖。
+- **Baritone 限制**：Baritone 的寻路只规划 1 格上升；脚本的路径规划与步进也只按 1 格处理，高沙柱/高台继续使用 Air Jump。普通服务器也可能限制较大的 step-up；不要把 Step 高度设得远高于 1，更不要期望“100 格柱子直接走上去”。
+- **不想启用 Step**：设 `useStep=false`；此时若 Meteor Step 未激活则恢复普通跳跃，若 Step 已激活则仍使用 Step。
 
 ### 4.4 `string_duper_repair.mcs` — 刷线机修复
 
@@ -287,17 +318,23 @@ sleep(ticks)  sleepMillis(ms)  pos/blockPos  vec/vec3  fail  assert
 - 只支持脚本根目录单层 `.mcs`；没有递归脚本发现、命名空间、模块对象或条件导入；`async`/`await` 只是标记。
 - 合成仅支持工作台配方（2×2/3×3）；不支持熔炼、切石、锻造、交易等。容器仅支持箱子/陷阱箱/木桶/潜影盒/漏斗/发射器/投掷器以及驴/马/羊驼箱；不支持熔炉、酿造台、附魔台等。
 - 寻路依赖 Baritone；复杂地形或危险环境可能失败。脚本控制移动时不要同时手动控制。
-- 脚本不会绕过服务端反作弊、领地保护或权限；`speed`、Air Jump、连续 Shift+Click 等可能被严格服务端拒绝或拉回。
+- 脚本不会绕过服务端反作弊、领地保护或权限；`speed`、Air Jump、Step 高步进（高度 >1）、连续 Shift+Click 等可能被严格服务端拒绝或拉回。
+- **Step**：Baritone 只规划 1 格上升；Step 高度 >1 仅具备客户端跨多格能力（实测 2/5 格可一步走上平台），普通服务器会限制较大 step-up（100 格会被 Paper 以 `moved too quickly` 拉回），不要依赖；`useStep=true` 默认会借用 Step，不想脚本启用且 Meteor Step 未开启时设 `useStep=false`；脚本只在约 1 格抬升时抑制主动 Air Jump，≥1.5 格高柱仍用 Air Jump。
+- **速度限速**：自定义 `speed` 的边缘/转向/升降/横偏限速只在宿主同一 tick 内完成，不改变 Baritone 的寻路代价、落地预测或格级几何；极高 speed、连续急转或复杂地形仍可能需要降低 `speed`。
+- **选择器/搜索**：列表/分组标题与 Meteor 设置项仍为英文；CJK 搜索词能过滤结果，但搜索框本身仍用 Meteor 字体，输入的中文可能显示为空白；实体图标为实时渲染（只渲染可见行，未做纹理缓存/GPU 基准），玩家为通用 Steve、末影龙较小偏暗、巨人复用僵尸、少数类型使用可见物品回退（画/沙/屏障/草方块/物品框/命名牌）。
 - `modules.run` 是一次性 tick 执行，仅适合无状态/短动作；持续行为用 `modules.attach`；不要对同一模块同时 attach + run。
 - 修改参数不会自动重启正在运行的脚本；重新激活后生效。
 - 脚本默认在聊天栏/物品栏/多人暂停菜单/Meteor 界面打开时继续运行；单人暂停菜单会同时暂停集成服务端。脚本与手动操作同一容器/物品栏可能冲突。
 - 多键 Bind 要求所有组合键同时按住；左/右修饰键严格区分。
 - 停用/出错会取消脚本触发的移动、破坏与速度覆盖，但不会把玩家传送回原位；空中停用会保留竖直下落。
 - `#stop/#cancel` 会停止全部运行中的脚本（需手动重新激活）；`#pause/#resume` 暂停/恢复全部运行中脚本。
+- **日志**：`debug=false` 时脚本详细进度与宿主任务诊断不会出现在客户端日志中；开启 `debug=true` 后日志可能包含世界种子、坐标等敏感信息。`log.warn`/`log.error`、启动/停止、错误与少量状态行始终记录。
+- **AutoEat**：打开物品栏/聊天栏/Meteor 界面/多人暂停菜单不会暂停 AutoEat；Baritone 已被 `#pause` 时 AutoEat 吃完不会自动恢复；单人暂停会冻结世界，进食随世界暂停；本次未修改 AutoEat 代码（详见 §6 FAQ）。
 - 沙漠采集器只支持主世界 1.20.1 种子沙漠图；种子/`desertY` 错误会直接报错。查找/挖沙只处理露天合格沙；深沙柱、坑底、洞穴内沙与掉落物会被保守忽略。
 - 沙漠采集器对 `minDurability` 的停点是 `minDurability - 1`；默认 1 时最后一块可能用坏铲子；没有备用铲达到阈值后会报错停止（不会空手或继续挖低耐久）。
 - 被覆盖的掉落物向下挖取并非总能成功（原版会把沙内物品挤出/弹飞）；掉落物卡在不可达缝隙时会在尝试若干位置后放弃。
 - 刷线机修复依赖 1.20.1 落水式绊线机制（如 MC-129055 相关行为）；不同版本/服务端核心可能不同。等待水冲走无超时，机器卡住时需手动停用。
+- 本次发布改动集中在选择器/搜索、Step 与速度限速、日志与 AutoEat 行为；`v0.1.0-alpha` 的脚本行为与限制继续适用，未逐一重跑全部旧场景。
 - 未实现脚本签名/加密/沙箱；不要运行来源不明的脚本。当前为 alpha 版本，行为与 API 可能调整。
 
 ---
@@ -309,6 +346,9 @@ A：看 Scripts 页顶部 `Folder:`（通常是 `.minecraft/versions/<版本>/me
 
 **Q：把原版 Meteor 和这个 jar 一起放会怎样？**
 A：两者 mod id 都是 `meteor-client`，会冲突。请只保留 `meteor-client-0.5.4-scripts.jar`。
+
+**Q：从 v0.1.0-alpha 升级后内置脚本怎么更新？旧参数会丢吗？**
+A：内置脚本只在文件缺失时安装，不会自动覆盖。用发布脚本包 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）替换脚本目录里的旧文件，再在 Scripts 页点 **Refresh**（或删除旧文件后重启客户端）。已导入脚本的参数设置会保留；旧版 29 个参数继续兼容，新增 `useStep` 默认 `true`。其他内置脚本仍为 1.0，无需替换。
 
 **Q：为什么沙漠采集器激活就报错“不在沙漠/种子不符”？**
 A：需要玩家在沙漠群系、`worldSeed` 正确填写、`desertY` 为 256 或 316、并处于 1.20.1 主世界。种子填错或用了 64 都会判定失败。
@@ -325,8 +365,17 @@ A：洞穴/地下/深竖井/深沟/屋檐下的掉落物会被忽略；距离超
 **Q：为什么挖矿时会停一下或跳过某块沙？**
 A：可能是沙正在下落（等待落地）、紧邻流体（安全跳过）、或其他沙块遮挡。若某个沙块因服务端拒绝/保护未挖完，脚本会重试几次后临时跳过（约 10 秒后重试），不会中止整个脚本。
 
-**Q：AutoEat 和脚本会抢物品栏/铲子吗？**
-A：保持 AutoEat 的 `pause-baritone` 开启（默认），AutoEat 进食时会暂停 Baritone 与脚本，吃完恢复；脚本也会等待物品使用结束再切铲。
+**Q：AutoEat 和脚本会抢物品栏/铲子吗？打开背包/聊天或暂停菜单时 AutoEat 会停吗？**
+A：保持 AutoEat 的 `pause-baritone` 开启（默认），AutoEat 进食时会暂停 Baritone 与脚本（包括静止挖矿时），吃完恢复；脚本也会等待物品使用结束再切铲。AutoEat 本身不会因打开物品栏、聊天栏、Meteor 菜单或多人暂停菜单而暂停，测试中会继续吃完并恢复食物与槽位；即使物品栏打开，有脚本运行时也正常吃完并恢复脚本（`Scripts paused (Baritone paused)` → 吃完恢复），无死锁。若 Baritone 已被 `#pause` 暂停，AutoEat 吃完后保持 Baritone 暂停（不会自动恢复）。单人游戏中暂停游戏会冻结世界，进食随世界暂停（未单独验证）；AutoEat 没有显式界面/暂停检测。
+
+**Q：为什么 `debug=false` 时日志里看不到脚本的挖矿阶段/选铲/拾取进度？**
+A：从 `v0.2.0-alpha` 起，默认 `debug=false` 只记录 `log.warn`/`log.error`、启动/参数校验与运行时错误（除日志外，游戏中仍在聊天栏显示）、脚本模块 `Started`/`Stopped` 行，以及少量状态行（Baritone 暂停/恢复、`Baritone #stop`、脚本目录）；脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度禁用/恢复、Direct walk、挖掘阶段、选铲等）只有在 `debug=true` 时才写入。把对应脚本的 `debug` 设为 `true` 后重新激活即可看到详细日志；未声明 `debug` 参数的脚本只产生警告/错误与生命周期日志。分享日志前请先脱敏（可能含种子/坐标）。
+
+**Q：搜索框怎么按 ID 找方块/实体？输入中文为什么可能看不到字？**
+A：方块列表、方块设置、方块数据与实体类型选择器的搜索框（占位提示 `Search name or ID`）同时匹配当前语言名称与注册表 ID：可直接输入 `stone`、`oak_planks`、`zombie`、`zombie_villager` 或完整 ID `minecraft:stone`；不区分大小写，空格按 `_` 处理（`oak planks`）；ID 匹配按精确 > 前缀 > 子串排序并排在仅名称匹配之前，名称搜索保持不变。物品等其他选择器仍只按名称搜索。中文等 CJK 查询能正确过滤结果，但搜索框本身仍由 Meteor 自定义字体绘制，输入的中文可能显示空白（结果仍会过滤）；列表/分组标题仍为英文。详见 §2.6。
+
+**Q：Step 能直接走上 100 格高的柱子吗？`useStep` 什么时候生效？**
+A：不能。Meteor Step 的 `height` 大于 1 时客户端可一次跨多格（实测高度 2 走上 2 格平台、高度 5 走上 5 格平台，无跳跃），但高度 100 对 100 格墙会被普通 Paper 服务器以 `moved too quickly` 拉回；且 Baritone 寻路只规划 1 格上升。`useStep` 默认 `true`，Meteor Step 已激活时无论开关都生效并沿用其设置；否则 `useStep=true` 时脚本运行期间借用 Step（高度 1.0），`useStep=false` 且 Step 未激活才禁用。脚本在约 1 格抬升时跳过主动 Air Jump，高沙柱仍用 Air Jump。详见 §4.3.8。
 
 **Q：卡在角落里一直动不了怎么办？**
 A：正常游走没有时间上限；脚本会在同一处停留约 7 秒时尝试脱困/侧移/Air Jump，最多 2 次修正，仍不动会报 `Stuck while roaming ...` 并停止。可手动挪开或调整地形后重新激活。

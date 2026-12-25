@@ -56,6 +56,7 @@ public class Step extends Module {
 
     private float prevStepHeight;
     private boolean prevBaritoneAssumeStep;
+    private boolean prevBaritoneSprintAscends;
 
     public Step() {
         super(Categories.Movement, "step", "Allows you to walk up full blocks instantly.");
@@ -65,26 +66,33 @@ public class Step extends Module {
     public void onActivate() {
         prevStepHeight = mc.player.getStepHeight();
         prevBaritoneAssumeStep = BaritoneAPI.getSettings().assumeStep.value;
-
-        BaritoneAPI.getSettings().assumeStep.value = true;
+        prevBaritoneSprintAscends = BaritoneAPI.getSettings().sprintAscends.value;
     }
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
         boolean work = (activeWhen.get() == ActiveWhen.Always) || (activeWhen.get() == ActiveWhen.Sneaking && mc.player.isSneaking()) || (activeWhen.get() == ActiveWhen.NotSneaking && !mc.player.isSneaking());
-        mc.player.setBoundingBox(mc.player.getBoundingBox().offset(0, 1, 0));
-        if (work && (!safeStep.get() || (getHealth() > stepHealth.get() && getHealth() - getExplosionDamage() > stepHealth.get()))){
-            mc.player.setStepHeight(height.get().floatValue());
-        } else {
-            mc.player.setStepHeight(prevStepHeight);
-        }
-        mc.player.setBoundingBox(mc.player.getBoundingBox().offset(0, -1, 0));
+        boolean safe = !safeStep.get() || (getHealth() > stepHealth.get() && getHealth() - getExplosionDamage() > stepHealth.get());
+        boolean stepping = work && safe;
+
+        mc.player.setStepHeight(stepping ? height.get().floatValue() : prevStepHeight);
+
+        // Tell Baritone that full-block steps do not need a jump while stepping is actually
+        // available. This must track the real step height: when safe-step/active-when disables
+        // stepping (restoring the vanilla step height), Baritone must go back to normal jumps
+        // instead of refusing to jump while it cannot step. Sprint-ascend jumps are disabled
+        // while stepping because Baritone's path executor forces a jump on sprint ascents even
+        // when assumeStep is set.
+        boolean canStepFullBlock = stepping && height.get() >= 1.0;
+        BaritoneAPI.getSettings().assumeStep.value = canStepFullBlock || prevBaritoneAssumeStep;
+        BaritoneAPI.getSettings().sprintAscends.value = canStepFullBlock ? false : prevBaritoneSprintAscends;
     }
 
     @Override
     public void onDeactivate() {
         mc.player.setStepHeight(prevStepHeight);
         BaritoneAPI.getSettings().assumeStep.value = prevBaritoneAssumeStep;
+        BaritoneAPI.getSettings().sprintAscends.value = prevBaritoneSprintAscends;
     }
 
     private float getHealth(){

@@ -5,6 +5,7 @@
 
 package meteordevelopment.meteorclient.systems.scripts;
 
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.gui.GuiTheme;
 import meteordevelopment.meteorclient.gui.screens.ScriptDetailsScreen;
 import meteordevelopment.meteorclient.gui.widgets.WWidget;
@@ -63,6 +64,20 @@ public final class ScriptModule extends Module {
         return runtime != null && !runtime.isFinished();
     }
 
+    /** Whether this script's own {@code debug} parameter is currently enabled. */
+    public boolean isDebugEnabled() {
+        Setting<?> debug = paramSettings.get("debug");
+        if (debug == null) {
+            for (Map.Entry<String, Setting<?>> entry : paramSettings.entrySet()) {
+                if (entry.getKey().equalsIgnoreCase("debug")) {
+                    debug = entry.getValue();
+                    break;
+                }
+            }
+        }
+        return debug != null && Boolean.TRUE.equals(debug.get());
+    }
+
     @Override
     public void onActivate() {
         ScriptProgram program = definition.program;
@@ -80,6 +95,7 @@ public final class ScriptModule extends Module {
         }
 
         runtime = new ScriptRuntime(this, program);
+        MeteorClient.LOG.info("[Script: {}] Started ({}{}).", title, definition.fileName, versionSuffix());
         runtime.start();
     }
 
@@ -87,7 +103,15 @@ public final class ScriptModule extends Module {
     public void onDeactivate() {
         ScriptRuntime r = runtime;
         runtime = null;
-        if (r != null) r.stop();
+        if (r != null) {
+            MeteorClient.LOG.info("[Script: {}] Stopped ({}{}).", title, definition.fileName, versionSuffix());
+            r.stop();
+        }
+    }
+
+    private String versionSuffix() {
+        String version = definition.version();
+        return version.isEmpty() ? "" : " v" + version;
     }
 
     private void deactivateLater() {
@@ -97,6 +121,7 @@ public final class ScriptModule extends Module {
     }
 
     private void sendScriptError(String message) {
+        MeteorClient.LOG.error("[Script: {}] {}", title, message);
         MutableText text = Text.empty()
             .append(Text.literal("[").formatted(Formatting.GRAY))
             .append(Text.literal(title).formatted(Formatting.LIGHT_PURPLE))

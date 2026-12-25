@@ -17,9 +17,11 @@ import meteordevelopment.meteorclient.utils.PostInit;
 import meteordevelopment.meteorclient.utils.misc.MeteorIdentifier;
 import meteordevelopment.meteorclient.utils.misc.Pool;
 import meteordevelopment.meteorclient.utils.render.ByteTexture;
+import meteordevelopment.meteorclient.utils.render.EntityIconRenderer;
 import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.MathHelper;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Stack;
 
+import static meteordevelopment.meteorclient.MeteorClient.mc;
 import static meteordevelopment.meteorclient.utils.Utils.getWindowHeight;
 import static meteordevelopment.meteorclient.utils.Utils.getWindowWidth;
 
@@ -224,6 +227,21 @@ public class GuiRenderer {
         texts.add(getOp(textPool, x, y, color).set(text, theme.textRenderer(), title));
     }
 
+    /**
+     * Queues text rendered with Minecraft's own font (supports all languages). Drawn through the
+     * same post-render pass as item icons (DrawContext.drawText) rather than the shared
+     * VanillaTextRenderer state, which is sensitive to GL state left by entity rendering.
+     */
+    public void vanillaText(String text, double x, double y, Color color) {
+        post(() -> {
+            drawContext.getMatrices().push();
+            drawContext.getMatrices().translate(x, y, 0);
+            drawContext.getMatrices().scale(2f, 2f, 1f);
+            drawContext.drawText(mc.textRenderer, text, 0, 0, color.getPacked(), false);
+            drawContext.getMatrices().pop();
+        });
+    }
+
     public void texture(double x, double y, double width, double height, double rotation, Texture texture) {
         post(() -> {
             rTex.begin();
@@ -241,6 +259,10 @@ public class GuiRenderer {
 
     public void item(ItemStack itemStack, int x, int y, float scale, boolean overlay) {
         RenderUtils.drawItem(drawContext, itemStack, x, y, scale, overlay);
+    }
+
+    public void entity(Entity entity, double x, double y, double width, double height) {
+        EntityIconRenderer.render(drawContext, entity, x, y, width, height);
     }
 
     public void absolutePost(Runnable task) {

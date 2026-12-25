@@ -61,6 +61,15 @@
 //    and aborts as soon as it enters a cave, and escape first walks to the nearest reachable
 //    open-sky exit (roof edge/overhang/cave mouth) or rim. If no exit can be reached, the script
 //    fails instead of roaming deeper into the cave.
+//  * Step: when Meteor's Step module is active, or the script's `useStep` is enabled (the script
+//    borrows Meteor's Step module at height 1.0 while running if it is not already active),
+//    roaming walks up full blocks instead of jumping. Baritone is told not to jump for one-block
+//    ascents (Step syncs assumeStep/sprintAscends; a movement mixin clears forced jumps for
+//    steppable rises), and the script skips its proactive Air-Jump shortcut for one-block climbs.
+//    Meteor's Step height setting still applies: heights above 1 allow the client to step up
+//    several blocks at once, but Baritone's path finder only plans one-block rises and servers
+//    may reject very large step-ups, so the script uses only normal one-block stepping for
+//    pathing.
 //  * Air Jump: fast burst climbing. Rapid air jumps until shortly before the server's
 //    consecutive-floating kick threshold, then stop jumping for long enough to produce falling
 //    packets (which reset the counter), then resume. This allows unlimited ascent; it is used for
@@ -82,6 +91,10 @@
 //    briefly out of reach / protected; NOT a network failure) is retried a couple of times, then
 //    skipped for a short while; the script never aborts for it. Network/runtime cancellation still
 //    stops the script.
+//  * Logging: with `debug=false` the client log only gets warnings/errors, script module
+//    start/stop lines and rare state changes; detailed script and host task diagnostics (mining
+//    phases, selected shovel, pickup, Air Jump, speed changes, ...) are written only when
+//    `debug=true`. Warnings, errors and start/stop are always recorded.
 //  * Baritone constraints: scripts (all scripts, not just this one) obey Baritone's chat control:
 //    #stop/#cancel stop running scripts; #pause pauses them (timeouts frozen) and #resume resumes
 //    them. Pause state is polled from Baritone, so pauses from other sources are honored too.
@@ -101,9 +114,9 @@
 
 script "Desert Sand Collector" {
     description: "Automatically farms surface sand in a 1.20.1 desert: searches with Air Jump and Baritone, mines fast sand batches, collects drops on foot or by Air Jump, and fills selected containers.";
-    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster.\n\nRequirements: overworld desert biome, a valid worldSeed and desertY (256 or 316 for 1.20.1), an Efficiency V diamond or netherite shovel with at least minDurability remaining durability in the inventory, and free inventory slots or selected containers. Configure worldSeed, desertY, depositPos and containerBlocks for your world and storage area before starting; the default worldSeed and depositPos are placeholders. containerBlocks selects which containers are filled; the default is chests, trapped chests, barrels and all shulker boxes.\n\nRoaming and pathing: normal roaming has no timeout. The script walks, uses Baritone, and uses Air Jump for ledges, high sand columns and fallbacks. If the player lingers near the same spot for a long time, it tries position corrections (escaping an overhead corner, jumping and stepping to the side or back, or Air Jump); only if the player is still stuck after two corrections does it stop with a Stuck while roaming error. The speed parameter in blocks per second applies on the ground and in the air; after a temporary speed reduction at a block edge it restores the configured speed once movement recovers. Edge oscillation jumps once and continues along the original route direction.\n\nMining and durability threshold: the script clears reachable surface sand in top-down batches, then digs a foot column of at least three blocks per descent run, in batches of up to three blocks with zero extra delay. Fluid-unsafe, cave and void situations stop the descent. Mining stops just below minDurability (at minDurability - 1) and never goes lower; the block that crosses the threshold is allowed. Before each mining call the script reads the held shovel's durability once and mines at most the worst-case-safe count durability - (minDurability - 1): even if every block costs 1 durability, it cannot go below minDurability - 1. If the whole batch fits, all of it is mined; otherwise only that safe chunk is mined and the next call re-reads durability once and continues with the same shovel while it is still above the threshold. Unbreaking (random 1/(Unbreaking + 1) durability loss per block) extends how many chunks are needed, and the shovel ends at minDurability - 1 instead of overshooting; durability is read once per safe chunk, never after every block. When the threshold is reached, the script switches to a spare shovel (Efficiency V, at least minDurability remaining) or fails with a clear message if none exists. Blocks whose mining does not complete because of server rejection, protection or a brief reach issue, but not a network failure, are ignored and retried later instead of stopping the script. The active shovel is re-checked before every phase and batch; it never mines bare-handed. Note: with minDurability=1 the crossing point is 0, so the final block can break the tool before the next switch/failure.\n\nDrop pickup: cave and deep underground drops are ignored. A ground drop with a small y difference and a short walkable route (walkable surface route detour at most 1.6 times the straight line, y difference at most 1.5) is collected on foot, using direct walking for short distances and Baritone for longer ones. Other ground drops use Air Jump straight-line flight: cruise above terrain and the drop y, align to the block centre, then land with one landing Air Jump or directly with No Fall. If the drop is still not picked, the script digs the sand column down, retries adjacent XZ positions, and gives up after the configured attempts unless the drop moves to an untried position. The No Fall option temporarily enables Meteor No Fall when needed.\n\nContainers: when the inventory is full, the script walks to every selected container within depositRadius and fills each one with zero-interval shift-click batches, verifying that every selected container is actually full before a normal stop. Unselected or out-of-radius containers are reported and skipped.\n\nAutoEat: keep AutoEat pause-baritone enabled, which is the default. AutoEat pauses Baritone and the script whenever a script is running, even during stationary mining, and resumes after eating; this prevents shovel and food slot conflicts.\n\nControls and limits: the script obeys Baritone #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface route approximation, not Baritone's exact planner. Air Jump flight is straight-line and only lifts when blocked near the cruise height. Drop pickup gives up when a drop stays trapped in an unreachable gap; digging down for a covered drop may fail if the item is ejected by the falling sand. Strict anti-cheat servers may reject speed or Air Jump. The script changes client-side state only; use it only where automation is allowed.";
+    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster.\n\nRequirements: overworld desert biome, a valid worldSeed and desertY (256 or 316 for 1.20.1), an Efficiency V diamond or netherite shovel with at least minDurability remaining durability in the inventory, and free inventory slots or selected containers. Configure worldSeed, desertY, depositPos and containerBlocks for your world and storage area before starting; the default worldSeed and depositPos are placeholders. containerBlocks selects which containers are filled; the default is chests, trapped chests, barrels and all shulker boxes.\n\nRoaming and pathing: normal roaming has no timeout. The script walks, uses Baritone, and uses Air Jump for ledges, high sand columns and fallbacks. If the player lingers near the same spot for a long time, it tries position corrections (escaping an overhead corner, jumping and stepping to the side or back, or Air Jump); only if the player is still stuck after two corrections does it stop with a Stuck while roaming error. The speed parameter in blocks per second applies on the ground and in the air; after a temporary speed reduction at a block edge it restores the configured speed once movement recovers. Edge oscillation jumps once and continues along the original route direction.\n\nMining and durability threshold: the script clears reachable surface sand in top-down batches, then digs a foot column of at least three blocks per descent run, in batches of up to three blocks with zero extra delay. Fluid-unsafe, cave and void situations stop the descent. Mining stops just below minDurability (at minDurability - 1) and never goes lower; the block that crosses the threshold is allowed. Before each mining call the script reads the held shovel's durability once and mines at most the worst-case-safe count durability - (minDurability - 1): even if every block costs 1 durability, it cannot go below minDurability - 1. If the whole batch fits, all of it is mined; otherwise only that safe chunk is mined and the next call re-reads durability once and continues with the same shovel while it is still above the threshold. Unbreaking (random 1/(Unbreaking + 1) durability loss per block) extends how many chunks are needed, and the shovel ends at minDurability - 1 instead of overshooting; durability is read once per safe chunk, never after every block. When the threshold is reached, the script switches to a spare shovel (Efficiency V, at least minDurability remaining) or fails with a clear message if none exists. Blocks whose mining does not complete because of server rejection, protection or a brief reach issue, but not a network failure, are ignored and retried later instead of stopping the script. The active shovel is re-checked before every phase and batch; it never mines bare-handed. Note: with minDurability=1 the crossing point is 0, so the final block can break the tool before the next switch/failure.\n\nStep: when Meteor's Step module is already active or useStep is enabled, the script borrows Meteor Step at height 1.0 while running if needed, Baritone walks up full blocks without jumping, and the script skips its proactive Air Jump for one-block climbs; Meteor Step's own height/safe-step settings take precedence when it is already active. Baritone's path finder only plans one-block rises: larger Step heights can step up multiple blocks client-side, but servers may reject very large step-ups.\n\nLogging: with debug=false only warnings/errors, script start/stop and rare state changes are logged; detailed script and host task diagnostics require debug=true.\n\nDrop pickup: cave and deep underground drops are ignored. A ground drop with a small y difference and a short walkable route (walkable surface route detour at most 1.6 times the straight line, y difference at most 1.5) is collected on foot, using direct walking for short distances and Baritone for longer ones. Other ground drops use Air Jump straight-line flight: cruise above terrain and the drop y, align to the block centre, then land with one landing Air Jump or directly with No Fall. If the drop is still not picked, the script digs the sand column down, retries adjacent XZ positions, and gives up after the configured attempts unless the drop moves to an untried position. The No Fall option temporarily enables Meteor No Fall when needed.\n\nContainers: when the inventory is full, the script walks to every selected container within depositRadius and fills each one with zero-interval shift-click batches, verifying that every selected container is actually full before a normal stop. Unselected or out-of-radius containers are reported and skipped.\n\nAutoEat: keep AutoEat pause-baritone enabled, which is the default. AutoEat pauses Baritone and the script whenever a script is running, even during stationary mining, and resumes after eating; this prevents shovel and food slot conflicts.\n\nControls and limits: the script obeys Baritone #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface route approximation, not Baritone's exact planner. Air Jump flight is straight-line and only lifts when blocked near the cruise height. Drop pickup gives up when a drop stays trapped in an unreachable gap; digging down for a covered drop may fail if the item is ejected by the falling sand. Strict anti-cheat servers may reject speed or Air Jump. The script changes client-side state only; use it only where automation is allowed.";
     author: "Astrageldon114";
-    version: "3.0";
+    version: "3.1";
 }
 
 param worldSeed: string = "0" "World seed as a decimal 64-bit signed integer (Overworld 1.20.1 seed; the client does not receive the raw server seed). Set this to your world seed before starting; the default 0 is a placeholder.";
@@ -128,13 +141,14 @@ param pickupGiveUpRadius: double = 1.5 "A drop counts as moved when it is farthe
 param speed: double = 0.0 "Optional Meteor-Speed-style movement speed (blocks/second, 0 = off; 1..20; Meteor Speed Vanilla uses 5.6 by default): applied while roaming (approach/search/deposit/direct walking) AND in the air for Air-Jump pickup flight and Air-Jump roam/escape (e.g. 12 = 0.6 blocks/tick, applied after Meteor's Speed module so it also works with Speed enabled). Not applied while mining or drop digging." range 0.0..20.0;
 param stageInterval: int = 0 "Extra ticks between phases (mining -> collection -> deposit/search; 0 = immediate)." range 0..100;
 param operationInterval: int = 0 "Extra ticks between individual operations (moves, opening/depositing containers, escape attempts; 0 = immediate)." range 0..40;
+param useStep: bool = true "Use full-block stepping while walking/roaming: when enabled (or when Meteor's Step module is already active, which always counts as enabled) the script borrows Meteor's Step module at height 1.0 while running if needed, and Baritone walks up full blocks without jumping. If Meteor's Step module is active, its own height/safe-step settings are used instead of borrowing.";
 param useAirJump: bool = true "Use fast burst Air-Jump climbing (cycles below the fly-kick threshold) to leave pits or blocked positions; avoids the flight kick. Also enables smart drop pickup: easy same-level drops with a short walkable route (Baritone-style detour vs straight line) are walked to instead of flown; blocked/high drops use straight-line Air-Jump flight and dig-down.";
 param noFall: bool = false "Use No Fall behavior during Air-Jump drop pickup: skip the pre-landing Air Jump and dig the whole reachable sand column down to the drop. If Meteor's no-fall module is already active, pickup uses No Fall regardless of this setting; enabling this option temporarily activates Meteor's no-fall during pickup and restores it afterwards.";
 param airJumpBurstTicks: int = 50 "Continuous-floating ticks per Air-Jump burst before dropping to reset the server counter (10..70; 50 leaves a wide margin below the server's ~81-tick flight kick)." range 10..70;
 param airJumpRecoverTicks: int = 10 "Ticks without jumping after a burst so falling packets reset the floating counter (6..20; the first falling packet is 6 ticks after the last jump)." range 6..20;
 param airJumpRoam: bool = true "Use Air-Jump-assisted roaming: when the next target is higher than the player or Baritone stalls/fails at a ledge, Air-Jump there instead of only walking/normal-jumping.";
 param airJumpRoamMaxDistance: int = 24 "Maximum horizontal distance for a proactive Air-Jump roam jump (longer targets use Baritone first, then Air-Jump as fallback)." range 4..64;
-param debug: bool = false "Print extra diagnostic messages to the client log.";
+param debug: bool = false "Write detailed diagnostic messages to the client log (script log.info and host task logs). When false only warnings/errors and script start/stop are logged.";
 
 let SAND = "minecraft:sand";
 let SERVER_MAX_REACH = 6.0;
@@ -162,6 +176,7 @@ let tempNoFall = false;
 // failure) are ignored for a while instead of aborting the script. Key = "x,y,z" -> expiry tick.
 let mineSkip = {};
 let MINE_SKIP_TICKS = 200;
+let stepBorrowed = false;
 // Air-Jump roam stuck tracking: if the player stays near the same spot while Air-Jump
 // roaming, switch to a Baritone route (with `speed` when enabled).
 let airRoamStuckX = 0.0;
@@ -895,6 +910,37 @@ function airJumpToward(tx, tz, why) {
 
 // True when the target ground is close enough and at least ~1 block above the player's feet:
 // use Air Jump proactively for this leg instead of relying on Baritone's normal jump.
+function stepEnabled() {
+    return params.useStep || stepBorrowed || modules.active("step");
+}
+
+// Maximum full-block climb the current player step height allows (0 when stepping is not active).
+function stepClimbLimit() {
+    if (!stepEnabled()) return 0;
+    let h = player.stepHeight;
+    if (h < 1.0) return 0;
+    return int(floor(h + 0.001));
+}
+
+function setupStep() {
+    let meteorStepActive = modules.active("step");
+    if (params.useStep && !meteorStepActive) {
+        modules.attach("step", {
+            "height": 1.0,
+            "active-when": "Always",
+            "safe-step": false
+        });
+        stepBorrowed = true;
+        log.info("Step enabled: borrowing Meteor Step (height 1.0) for full-block walking.");
+    } else if (meteorStepActive) {
+        log.info("Step enabled: Meteor Step is already active; using its settings (height=" + player.stepHeight + ").");
+    } else {
+        logDebug("Step disabled (useStep=false and Meteor Step is not active).");
+    }
+    // Let Step's tick handler apply the step height / Baritone settings before the first move.
+    sleep(1);
+}
+
 function shouldAirJumpTo(tx, tz) {
     if (!airJumpRoamEnabled()) return false;
     if (world.escapeInfo().ceilingBlocked) return false;
@@ -905,7 +951,12 @@ function shouldAirJumpTo(tx, tz) {
     let dist = sqrt(dx * dx + dz * dz);
     if (dist > int(params.airJumpRoamMaxDistance)) return false;
     let climb = (sy + 1.0) - player.y;
-    return climb >= 0.75;
+    if (climb < 0.75) return false;
+    // With full-block stepping active Baritone can walk up a one-block rise; do not replace it
+    // with a proactive Air Jump.
+    let stepLimit = stepClimbLimit();
+    if (stepLimit >= 1 && climb <= 1.25) return false;
+    return true;
 }
 
 // Speed override map for Baritone movements: only include the speed field when enabled so the
@@ -2717,8 +2768,9 @@ function initRun() {
     loadDropStates();
     ignoredClusters = {};
     let tool = ensureShovel("activation");
+    setupStep();
 
-    log.info("Desert Sand Collector ready: seed=" + seed + ", desert=" + region.key + " (" + region.cells.length + " cells, " + region.minX + ".." + region.maxX + " / " + region.minZ + ".." + region.maxZ + "), reach=" + reach + ", tool=" + tool.id + " (durability " + tool.durability + "), cache=" + (params.persistCache ? cachePath : "memory") + ", lifetime=" + params.cacheLifetime + ", intervals(mine=" + params.mineInterval + ",pickup=" + params.pickupInterval + ",stage=" + params.stageInterval + ",op=" + params.operationInterval + "), airJump(burst=" + params.airJumpBurstTicks + ",recover=" + params.airJumpRecoverTicks + ").");
+    log.info("Desert Sand Collector ready: seed=" + seed + ", desert=" + region.key + " (" + region.cells.length + " cells, " + region.minX + ".." + region.maxX + " / " + region.minZ + ".." + region.maxZ + "), reach=" + reach + ", tool=" + tool.id + " (durability " + tool.durability + "), cache=" + (params.persistCache ? cachePath : "memory") + ", lifetime=" + params.cacheLifetime + ", intervals(mine=" + params.mineInterval + ",pickup=" + params.pickupInterval + ",stage=" + params.stageInterval + ",op=" + params.operationInterval + "), airJump(burst=" + params.airJumpBurstTicks + ",recover=" + params.airJumpRecoverTicks + "), step=" + (stepClimbLimit() >= 1 ? ("on(height " + stepClimbLimit() + ")") : "off"));
 }
 
 function main() {

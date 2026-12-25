@@ -1,6 +1,6 @@
 # MCScript 脚本 API 参考
 
-> 适用版本：Meteor Client Scripts `v0.1.0-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；作者 Astrageldon114；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
+> 适用版本：Meteor Client Scripts `v0.2.0-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；作者 Astrageldon114；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
 >
 > 本文档描述 MCScript 脚本可调用的宿主 API、参数与执行约定。语言语法、类型、控制流、内建函数与参数声明见 [USER_GUIDE.md](USER_GUIDE.md)；实现结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -18,11 +18,13 @@
 - 所有运行中脚本服从 Baritone 暂停状态：`#pause`（`#p`、`#paws`）或来自 AutoEat/AutoGap 的 `pause-baritone`、宏、Baritone `chatControl` 等其他来源的暂停都会生效；`#resume`（`#r`、`#unpause`、`#unpaws`）恢复。
 - 暂停期间：`sleep`、`sleepMillis`、宿主调用与客户端 tick 任务阻塞/冻结；`world.mine`、`world.mineBatch`、`moveTo`/`moveToXZ`、`airJumpTo`/`airJumpPickup` 的超时**不计暂停 tick**；客户端状态修改延后到恢复后执行。Baritone 路径随 Baritone 暂停；`walkTo` 与 Air Jump 任务暂停时停止水平运动并清除速度覆盖/空速，恢复后继续；移动结束/取消时清除速度覆盖。
 - 取消/停止清理不受暂停影响，会立即在客户端线程执行；`#stop`/`#cancel` 可随时停止被暂停的脚本。
+- AutoEat 自身不会因打开物品栏、聊天栏、Meteor 界面或多人暂停菜单而暂停；有脚本运行时 AutoEat 进食会暂停 Baritone 与脚本（`Scripts paused (Baritone paused)`）并在吃完后恢复（即使物品栏打开），因此脚本不会与进食争抢主手槽位。若 Baritone 已被 `#pause` 暂停，AutoEat 吃完后不会自动恢复；单人暂停会冻结世界与进食。详见 [USER_GUIDE.md](USER_GUIDE.md) 的 AutoEat FAQ。
 
 ### 1.3 激活、结束、错误与取消
 
 - 脚本按顺序执行**顶层语句**（顶层函数不会自动调用；惯例是定义 `function main()` 并在脚本末尾调用 `main();`）；顶层执行完毕：模块自动取消激活；用 `chat.info(...)` 等报告结果。
-- 运行时错误、`fail(msg)`、未捕获异常：聊天栏显示 `[脚本标题] 错误消息 + 调用栈`，同时写入日志，模块自动取消激活；客户端不会崩溃。
+- 运行时错误、`fail(msg)`、未捕获异常：聊天栏显示 `[脚本标题] 错误消息 + 调用栈`，同时**始终写入日志**（即使 `debug=false`），模块自动取消激活；客户端不会崩溃。启动/参数校验错误同样始终写入日志并显示在聊天栏。
+- 日志门控：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断不写入日志；`log.warn`/`log.error`、启动/停止、错误与少量状态行仍会记录（详见 §10.3）。
 - `self.disable()`/`self.stop()`：安静停止（不显示错误），后续语句不执行，`finally` 仍会执行。
 - 死亡：客户端 tick 检测到玩家死亡后，以 `Player died.` 中止脚本并取消激活；断线/退出世界时所有脚本停止、借用模块全部解除、客户端 tick 任务清空。
 - 手动停用（再次左键模块、取消 Active、Scripts 页 Disable/Remove）：线程取消、等待唤醒，不显示错误。
@@ -79,14 +81,14 @@
 | `self` | 当前脚本模块自身（§10） |
 | `params` | 当前脚本参数，读写即读写对应模块设置（§10） |
 | `chat` | 聊天栏：`info/warn/error(msg)`、`send/say(msg)`、`command/cmd(cmd)` |
-| `log` | 客户端日志/控制台：`info/warn/error/debug(...)`，多个参数以空格连接 |
+| `log` | 客户端日志/控制台：`info/warn/error/debug(...)`，多个参数以空格连接；`info`/`debug` 仅在脚本 `debug` 参数为 true 时写入，`warn`/`error` 始终写入（§10.3） |
 | `cache` | 按脚本 ID 隔离的内存字符串缓存（§10） |
 | `os` / `http` / `json` / `items` | 系统调用、HTTP 客户端、`json.parse(text)`/`json.stringify(value, pretty?)`、物品注册表查询（§11） |
 | `sleep(ticks)` / `sleepMillis(ms)` | 按 tick / 毫秒等待，可取消 |
 | `pos(x,y,z)` / `blockPos(...)`、`vec(x,y,z)` / `vec3(...)` | 构造 `PosValue` / `VecValue` |
 | `fail(msg)` / `assert(cond, msg?)` | 抛出运行时错误（也是内建函数；§12） |
 
-> `chat.*` 与 `self.info/warn/error` 的聊天前缀为脚本标题（`[标题] 消息`）；`log.*` 前缀为 `[Script: 标题]`。`chat.command` 自动去掉前导 `/`。`cache` 的值为字符串，`set(key, null)` 删除键。
+> `chat.*` 与 `self.info/warn/error` 的聊天前缀为脚本标题（`[标题] 消息`）；`log.*` 前缀为 `[Script: 标题]`。`chat.command` 自动去掉前导 `/`。`cache` 的值为字符串，`set(key, null)` 删除键。`log.info`/`log.debug` 受 `debug` 参数门控；`chat.*` 消息不受 `debug` 影响。
 
 ## 3. 内建函数与语言
 
@@ -182,9 +184,9 @@
 
 ### 5.1 状态属性（属性，无括号）
 
-`pos`、`blockPos`、`eyePos`、`x`、`y`、`z`、`health`、`maxHealth`、`absorption`、`food`、`saturation`、`air`、`xpLevel`、`dead`、`alive`、`onGround`、`sneaking`、`sprinting`、`usingItem`、`inWater`、`inLava`、`fallDistance`、`yaw`、`pitch`、`facing`（`north/south/east/west/up/down`）、`gameMode`（`survival/creative/adventure/spectator`）、`selectedSlot`、`heldItem`（`ItemValue`/null）、`offhandItem`（`ItemValue`/null）。
+`pos`、`blockPos`、`eyePos`、`x`、`y`、`z`、`health`、`maxHealth`、`absorption`、`food`、`saturation`、`air`、`xpLevel`、`dead`、`alive`、`onGround`、`stepHeight`、`sneaking`、`sprinting`、`usingItem`、`inWater`、`inLava`、`fallDistance`、`yaw`、`pitch`、`facing`（`north/south/east/west/up/down`）、`gameMode`（`survival/creative/adventure/spectator`）、`selectedSlot`、`heldItem`（`ItemValue`/null）、`offhandItem`（`ItemValue`/null）。
 
-> `food` 为饥饿值、`saturation` 为饱和度。`player.heldItem`/`player.offhandItem` 是**属性**；`inv.heldItem()`/`inv.offhandItem()` 是**函数**，需要括号（§6）。
+> `food` 为饥饿值、`saturation` 为饱和度。`player.stepHeight` 是只读的当前真实自动步进高度（`getStepHeight()`；默认约 0.6，Meteor Step 或脚本借用 Step 激活时可为 1..N），可用于判断约 1 格抬升能否直接走上去；修改步进高度请通过 Step 模块。`player.heldItem`/`player.offhandItem` 是**属性**；`inv.heldItem()`/`inv.offhandItem()` 是**函数**，需要括号（§6）。
 
 ### 5.2 查询、视角与动作
 
@@ -216,10 +218,11 @@
 |---|---|---|
 | `stopOnReachableSand` | 关闭 | 数字 `0.1..8`（`true` 等价 4.5，`false`/0 关闭）。寻路途中一旦有可采地表沙进入该距离，立即停止路径并返回 `true` |
 | `stallTicks` | 0 | 0..600；`>0` 时若连续该 tick 数位移 `< 0.3` 格则提前中止并返回 false（从移动开始即计时，原地不动也会触发） |
-| `speed` | 0 | 0..20 方块/秒，0 = 关闭。经脚本速度覆盖（类似 Meteor Speed 的 Vanilla 模式）缩放 Baritone 的水平速度；接近目标 3.5 格内自动降速；持续无净进展时先撤掉覆盖并跳一次，仍无进展才中止；用户自行启用 Meteor `Speed` 模块时以用户模块为准。移动结束/超时/失败/取消时清除覆盖；暂停期间路径冻结，恢复后继续 |
+| `speed` | 0 | 0..20 方块/秒，0 = 关闭。经脚本速度覆盖（类似 Meteor Speed 的 Vanilla 模式）缩放 Baritone 的水平速度；宿主在同一 tick 内按当前/下一 Baritone 移动做路径感知限速：跑酷/立柱/下落 ≤4.5，下降/转向/跳跃上升 ≤5.6，Step 上升 ≤8.0；偏离当前移动线 >0.40 格时 ≤5.6；开放直行保持请求速度且绝不超过请求值；接近目标 3.5 格内自动降速；持续无净进展时先撤掉覆盖并跳一次，仍无进展才中止；用户自行启用 Meteor `Speed` 模块时以用户模块为准。移动结束/超时/失败/取消时清除覆盖；暂停期间路径冻结，恢复后继续 |
 | `allowUnderground` | false | bool；默认拒绝在洞穴/地下启动，进入即中止。设为 `true` 仅用于脱困/出口步行（可从洞穴内启动并走出） |
 
 - 移动结束条件：进入目标、达到时限、`stallTicks` 触发、连续 20 tick Baritone 无活动，或进入洞穴/地下（未允许时）。`timeoutTicks <= 0` 不设时间上限；暂停期间冻结，超时按实际活动 tick 计算（扣除暂停 tick）。
+- 自定义 `speed` 的路径感知限速（`moveTo`/`moveToXZ` 的 Baritone 模式）只做宿主同 tick 限速，不改变 Baritone 的寻路代价、落地预测或格级几何；极高 speed、连续急转或复杂地形仍可能需要降低设置。原有近目标减速与振荡恢复（恢复条件为离开卡点 ≥1.5 格且 ≥8 tick）保留；`walkTo` 直走不使用 Baritone 路径限速，仍按距离自适应减速与振荡保护。
 
 **`walkTo(target, opts?)`**
 
@@ -373,7 +376,14 @@
 ### 10.3 `chat`、`log` 与 `cache`
 
 - `chat.info(msg)` / `chat.warn(msg)` / `chat.error(msg)`（`warning`/`err` 为别名）：聊天栏消息，前缀为脚本标题；`chat.send(msg)`（别名 `say`）发送玩家聊天；`chat.command(cmd)`（别名 `cmd`）发送命令（自动去掉前导 `/`）。
-- `log.info/warn/error/debug(...)`：写入客户端日志/控制台，前缀 `[Script: 标题]`，多个参数以空格连接。
+- `log.info(...)` / `log.debug(...)`：写入客户端日志/控制台，前缀 `[Script: 标题]`，多个参数以空格连接；**仅当该脚本的 `debug` 参数为 `true` 时写入**（`log.debug` 与 `log.info` 一样输出 info 级日志；未声明 `debug` 参数的脚本不输出）。
+- `log.warn(...)` / `log.error(...)`：**始终写入**（不受 `debug` 影响）；`warning`/`err` 为别名。
+- 日志门控与始终记录的日志：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度禁用/恢复、Direct walk 等）不会写入客户端日志。以下内容始终写入：
+  - `log.warn`、`log.error`；
+  - 启动/参数校验错误与运行时 `fail()`/未捕获错误（除日志外，游戏中仍在聊天栏显示）；
+  - 脚本模块 `[Script: <标题>] Started (<文件> v<版本>).` 与 `Stopped (...)` 行（日志自带时间戳）；
+  - 少量状态行：Baritone 暂停/恢复、`Baritone #stop`、脚本目录。
+- 宿主任务诊断只在至少一个运行中脚本开启 `debug` 时写入；将 `debug` 设为 `true` 可恢复详细脚本与宿主日志。开启后日志可能包含世界种子、坐标等敏感信息，分享前请脱敏。`chat.*` 消息不受 `debug` 影响；需要玩家可见的结果请使用 `chat.*`，`log.info` 默认只作为调试日志。
 - `cache`：按脚本 ID 命名空间隔离的**字符串**键值缓存。`get(key)`（别名 `read`）、`set(key, value)`（别名 `write`；`value` 为 null 时删除）、`delete(key)`（别名 `remove`，返回是否删除）、`has(key)`、`keys()`、`clear()`。仅存于客户端内存：同一客户端会话内跨脚本停用/重新激活保留，客户端重启/退出后清空，不写磁盘；需要跨重启持久化时使用 `os.writeFile`/`os.readFile`。
 
 ## 11. `os`、`http`、`json`、`items`
@@ -429,7 +439,7 @@ try {
 
 - `fail(msg)`、`assert(cond, msg?)`、宿主错误与 `throw expr` 都会产生运行时错误，可由 `try/catch` 捕获：`catch (e)` 中 `e` 为错误消息字符串（`throw expr` 保留原值）；`fail`/`assert` 同样可被捕获。
 - **取消**（`self.disable()`/`self.stop()`、手动停用、死亡、断线、`#stop`）不会被 `try/catch` 捕获；`finally` 仍会执行。若 `finally` 中继续调用阻塞 API，可能再次被取消。
-- 未捕获错误的聊天/日志格式：`[脚本标题] <message>`，随后跟随调用栈行（如 `at fn() file.mcs:line:col`、`at <top-level> file.mcs:line:col`）；导入库中的错误会映射回原库文件名与行号。错误不会让客户端崩溃；`os.exec`/文件/网络等宿主错误也以脚本错误形式抛出。
+- 未捕获错误的聊天/日志格式：`[脚本标题] <message>`，随后跟随调用栈行（如 `at fn() file.mcs:line:col`、`at <top-level> file.mcs:line:col`）；导入库中的错误会映射回原库文件名与行号。错误会**始终写入日志**（即使 `debug=false`），游戏中同时显示在聊天栏；不会让客户端崩溃。`os.exec`/文件/网络等宿主错误也以脚本错误形式抛出。
 
 ### 12.2 常见错误文案
 
@@ -444,4 +454,5 @@ try {
 
 - 所有交互都要验证结果；机器判断请读方块/物品/位置状态，不要依赖聊天栏反馈。`world.findBlocks` 扫描体积上限 1,000,000、`surfaceSand` 列数上限 262,144，请限制搜索范围；连续挖大量方块用 `world.mineBatch`，不要逐块 `world.mine`。
 - 参数修改不会热重载运行中的脚本，库文件编辑后需 Refresh；`os.exec`、文件写入与 `http` 可影响本机/网络，只运行可信脚本；循环/函数/API 调用都会检查取消，应使用 `sleep` 并避免无限循环或大量内存分配。
+- 排查脚本时把 `debug` 设为 `true` 可恢复 `log.info`/`log.debug` 与宿主任务诊断；默认 `debug=false` 只保留警告/错误、启动/停止、错误与少量状态行（§10.3）。分享日志前请先移除种子、坐标与服务器地址等隐私信息。
 - 合成仅支持工作台配方；容器仅支持 §7 所列类型；`modules.run` 仅执行一次 tick 级逻辑；`async/await` 无并发。

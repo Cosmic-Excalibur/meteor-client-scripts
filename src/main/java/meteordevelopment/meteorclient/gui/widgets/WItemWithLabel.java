@@ -17,19 +17,25 @@ import java.util.List;
 public class WItemWithLabel extends WHorizontalList {
     private ItemStack itemStack;
     private String name;
+    private final boolean vanillaFont;
 
     private WItem item;
     private WLabel label;
 
     public WItemWithLabel(ItemStack itemStack, String name) {
+        this(itemStack, name, false);
+    }
+
+    public WItemWithLabel(ItemStack itemStack, String name, boolean vanillaFont) {
         this.itemStack = itemStack;
         this.name = name;
+        this.vanillaFont = vanillaFont;
     }
 
     @Override
     public void init() {
         item = add(theme.item(itemStack)).widget();
-        label = add(theme.label(name + getStringToAppend())).widget();
+        label = add(vanillaFont ? theme.vanillaLabel(name + getStringToAppend()) : theme.label(name + getStringToAppend())).widget();
     }
 
     private String getStringToAppend() {

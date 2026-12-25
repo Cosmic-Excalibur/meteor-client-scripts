@@ -1,6 +1,6 @@
 # NOTICE
 
-本文件说明 **Meteor Client Scripts**（仓库：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)，项目版本 `v0.1.0-alpha`）的归属、上游来源、修改内容与第三方组件信息。
+本文件说明 **Meteor Client Scripts**（仓库：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)，项目版本 `v0.2.0-alpha`）的归属、上游来源、修改内容与第三方组件信息。
 
 ## 1. 项目与版权
 
@@ -30,20 +30,20 @@
 本项目在 Meteor Client 0.5.4 源码基础上新增或扩展了以下内容（以仓库当前源码为准）：
 
 - **MCScript 语言实现**（`systems/scripts/lang/`）：词法分析、递归下降语法分析、AST/解释器、作用域与环境、内建函数、宿主值接口、运行时错误与取消机制、参数声明解析；纯 Java 实现，不依赖脚本引擎，不提供 Java 互操作。
-- **脚本管理与运行时**（`systems/scripts/`）：脚本发现/导入/启用/禁用/移除、脚本目录解析与首次启动内置脚本安装、`scripts.nbt` 持久化、脚本参数到 Meteor 设置的映射与校验、库导入展开与行号映射、独立脚本工作线程、暂停/恢复、脚本模块、Baritone 聊天控制。
-- **宿主 API**（`systems/scripts/api/`）：`world`、`player`、`inv`、`container`、`craft`、`modules`、`self`、`params`、`chat`、`log`、`cache`、`os`、`http`、`json`、`items` 及辅助值类型；种子生物群系/沙漠区域查询；批量挖掘、Air Jump、直走、拾取飞行等客户端 tick 任务；移动清理、脚本速度覆盖、潜行自动管理与服务器 TPS 采样。
+- **脚本管理与运行时**（`systems/scripts/`）：脚本发现/导入/启用/禁用/移除、脚本目录解析与首次启动内置脚本安装、`scripts.nbt` 持久化、脚本参数到 Meteor 设置的映射与校验、库导入展开与行号映射、独立脚本工作线程、暂停/恢复、脚本模块、Baritone 聊天控制；调试日志门控（`ScriptLog`；脚本 `log.info`/`log.debug` 与宿主任务诊断仅在 `debug=true` 时写入，`log.warn`/`log.error`、启动/停止、错误与少量状态行始终记录）。
+- **宿主 API**（`systems/scripts/api/`）：`world`、`player`（含只读 `player.stepHeight`）、`inv`、`container`、`craft`、`modules`、`self`、`params`、`chat`、`log`、`cache`、`os`、`http`、`json`、`items` 及辅助值类型；种子生物群系/沙漠区域查询；批量挖掘、Air Jump、直走、拾取飞行等客户端 tick 任务；移动清理、脚本速度覆盖与同 tick 路径感知限速、潜行自动管理与服务器 TPS 采样；Step 与 Baritone 步进协同（`Step` 同步 `assumeStep`/`sprintAscends`，`MovementStepMixin` 在可步进 1 格上升时抑制强制跳跃）。
 - **模块借用**（`systems/modules/ModuleBorrow.java` 及相关设置重定向）：在不改变其他模块真实激活状态与设置的前提下，允许脚本临时运行模块逻辑并覆盖设置。
-- **界面扩展**：`Scripts` 标签页与脚本管理页面、脚本模块设置页（`What does it do?` 与参数/Bind 等）、独立脚本详情页、多键 Bind 编辑控件（`KeyChord`、`WMultiKeybind`），以及 `Modules > Scripts` 分类；同时包含与脚本运行协同相关的宿主行为调整（例如 AutoEat 在脚本运行时的暂停协同、Freecam 的延迟伤害判定、设置窗口坐标编辑与标签页重载行为等）。
+- **界面扩展**：`Scripts` 标签页与脚本管理页面、脚本模块设置页（`What does it do?` 与参数/Bind 等）、独立脚本详情页、多键 Bind 编辑控件（`KeyChord`、`WMultiKeybind`），以及 `Modules > Scripts` 分类；方块/实体选择器名称使用 Minecraft 自带字体（`WVanillaLabel`、`WItemWithLabel` 的 vanilla 字体模式、`WEntityWithLabel`），实体选择器显示真实实体模型图标（`EntityIcons`、`EntityIconRenderer`、`WEntityIcon`；按 32×32 裁剪、不使用刷怪蛋），搜索框同时匹配当前语言名称与注册表 ID（`Utils.searchId`、`LeftRightListSettingScreen` 及方块/实体选择器）；同时包含与脚本运行协同相关的宿主行为调整（例如 AutoEat 在脚本运行时的暂停协同、Freecam 的延迟伤害判定、设置窗口坐标编辑与标签页重载行为等）。
 - **内置脚本与库**（`scripts/`，并同步打包于 `src/main/resources/assets/meteor-client/scripts/`）：
-  - `desert_sand_collector.mcs`（Desert Sand Collector 3.0）
+  - `desert_sand_collector.mcs`（Desert Sand Collector 3.1，30 个参数，含 `useStep`）
   - `loot_collector.mcs`（Loot Collector 1.0）
   - `string_duper_repair.mcs`（String Duper Repair 1.0）
   - `demo_module_borrow.mcs`（Module Borrow Demo 1.0）
   - `libs/common.mcs`（共享辅助库）
-  以上脚本与库由 Astrageldon114 编写，`author` 元数据均为 `Astrageldon114`，按 GPL-3.0 发布。
-- **文档与构建标识**：公开文档（`README.md`、`CHANGELOG.md`、`NOTICE.md`、`docs/`）；`build.gradle` 将可发布的 remap 产物命名为 `meteor-client-0.5.4-scripts.jar`（模组 ID 仍为 `meteor-client`，基础版本仍为 `0.5.4`）。
+  以上脚本与库由 Astrageldon114 编写，`author` 元数据均为 `Astrageldon114`，按 GPL-3.0 发布。公开仓库中的脚本使用脱敏占位默认值（`worldSeed = "0"`、`depositPos = [0, 64, 0]`，`loot_collector`/`string_duper_repair` 的 `pos1`/`pos2` 亦为占位坐标）。
+- **文档与构建标识**：公开文档（`README.md`、`CHANGELOG.md`、`NOTICE.md`、`docs/`）；`build.gradle` 将可发布的 remap 产物命名为 `meteor-client-0.5.4-scripts.jar`（模组 ID 仍为 `meteor-client`，基础版本仍为 `0.5.4`）；发布版本 `v0.2.0-alpha` 为预发布，脚本包附件为 `meteor-client-scripts-v0.2.0-alpha-scripts.zip`。
 
-对上游文件的修改保留了原始文件头与版权声明；新增文件同样以 GPL-3.0 发布。项目发布版本号（`v0.1.0-alpha`）独立于上游基础版本（`0.5.4`）。
+对上游文件的修改保留了原始文件头与版权声明；新增文件同样以 GPL-3.0 发布。项目发布版本号（`v0.2.0-alpha`）独立于上游基础版本（`0.5.4`）。
 
 ## 4. 第三方组件与运行环境
 
@@ -59,6 +59,8 @@
 | Sodium、Lithium、Iris、Indium | 可选的兼容目标（`modCompileOnly`，不随本项目分发） | 以各项目仓库与许可证为准 |
 
 > 仓库的构建配置声明了上游 Meteor Client 的依赖集合；具体版本见 `gradle.properties` 与 `gradle/wrapper/gradle-wrapper.properties`。若项目在后续版本调整依赖或集成方式，以当次发布的源码与构建文件为准。
+>
+> `v0.2.0-alpha` 未新增第三方依赖或组件；实体选择器图标使用 Minecraft 客户端自带的实体模型渲染，不随项目分发额外素材。
 
 ## 5. GPL-3.0 与源代码提供
 
