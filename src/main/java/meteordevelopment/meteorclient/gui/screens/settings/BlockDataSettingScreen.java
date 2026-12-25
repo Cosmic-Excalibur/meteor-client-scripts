@@ -43,7 +43,7 @@ public class BlockDataSettingScreen extends WindowScreen {
 
     @Override
     public void initWidgets() {
-        WTextBox filter = add(theme.textBox("", "Search name or ID")).minWidth(400).expandX().widget();
+        WTextBox filter = add(theme.vanillaTextBox("", "Search name or ID")).minWidth(400).expandX().widget();
         filter.setFocused(true);
         filter.action = () -> {
             filterText = filter.get().trim();

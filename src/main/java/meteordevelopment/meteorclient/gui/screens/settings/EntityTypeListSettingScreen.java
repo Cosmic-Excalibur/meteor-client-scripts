@@ -43,7 +43,7 @@ public class EntityTypeListSettingScreen extends WindowScreen {
         this.setting = setting;
 
         // Filter
-        filter = super.add(theme.textBox("", "Search name or ID")).minWidth(400).expandX().widget();
+        filter = super.add(theme.vanillaTextBox("", "Search name or ID")).minWidth(400).expandX().widget();
         filter.setFocused(true);
         filter.action = () -> {
             filterText = filter.get().trim();

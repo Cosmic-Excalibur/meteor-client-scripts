@@ -28,7 +28,6 @@ import net.minecraft.nbt.NbtList;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -51,18 +50,6 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
  * is imported and enabled.
  */
 public class ScriptManager extends System<ScriptManager> {
-    private static final String[] BUNDLED_SCRIPTS = {
-        "string_duper_repair.mcs",
-        "loot_collector.mcs",
-        "desert_sand_collector.mcs",
-        "demo_module_borrow.mcs"
-    };
-
-    /** Shared helper libraries installed under {@code scripts/libs/} (not listed as scripts). */
-    private static final String[] BUNDLED_LIBS = {
-        "libs/common.mcs"
-    };
-
     private File scriptsDir;
     private boolean loaded;
 
@@ -104,7 +91,8 @@ public class ScriptManager extends System<ScriptManager> {
             scriptsDir.mkdirs();
         }
 
-        installBundledScripts();
+        // Scripts are distributed separately (scripts package / repository scripts/); the jar does
+        // not embed or auto-install any .mcs files. Only create the scripts folder if it is missing.
         loadOwnState();
 
         scanFiles(false);
@@ -226,29 +214,6 @@ public class ScriptManager extends System<ScriptManager> {
         if (versionScripts.isDirectory()) return versionScripts;
         if (plainScripts.isDirectory()) return plainScripts;
         return versionDir.isDirectory() ? versionScripts : plainScripts;
-    }
-
-    private void installBundledScripts() {
-        for (String name : BUNDLED_SCRIPTS) installBundled(name);
-        for (String name : BUNDLED_LIBS) installBundled(name);
-    }
-
-    private void installBundled(String name) {
-        ClassLoader cl = ScriptManager.class.getClassLoader();
-        File target = new File(scriptsDir, name);
-        if (target.exists()) return;
-
-        try (InputStream in = cl.getResourceAsStream("assets/meteor-client/scripts/" + name)) {
-            if (in == null) return;
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                parent.mkdirs();
-            }
-            Files.write(target.toPath(), in.readAllBytes());
-        } catch (IOException e) {
-            MeteorClient.LOG.warn("Failed to install bundled script {}", name, e);
-        }
     }
 
     private static String stripSuffix(String fileName) {

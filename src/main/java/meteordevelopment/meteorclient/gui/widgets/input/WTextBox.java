@@ -576,7 +576,7 @@ public abstract class WTextBox extends WWidget {
         return count;
     }
 
-    private void calculateTextWidths() {
+    protected void calculateTextWidths() {
         textWidths.clear();
 
         for (int i = 0; i <= text.length(); i++) {

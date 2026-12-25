@@ -1,8 +1,10 @@
 # MCScript 脚本 API 参考
 
-> 适用版本：Meteor Client Scripts `v0.2.0-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；作者 Astrageldon114；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
+> 适用版本：Meteor Client Scripts `v0.2.1-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；作者 Astrageldon114；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
 >
 > 本文档描述 MCScript 脚本可调用的宿主 API、参数与执行约定。语言语法、类型、控制流、内建函数与参数声明见 [USER_GUIDE.md](USER_GUIDE.md)；实现结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+>
+> **版本说明**：`v0.2.1-alpha` 的宿主脚本 API 未变；附带脚本 `desert_sand_collector.mcs` 为 **v3.2**（30 个参数，无新增）。脚本随仓库 `scripts/` 与发布脚本包分发，不内嵌于 jar；v3.2 的卸货返回与中断续拾行为见 [USER_GUIDE.md](USER_GUIDE.md) §4.3.6。
 
 ## 1. 执行模型与通用约定
 
@@ -54,7 +56,7 @@
 
 ### 1.6 导入其他脚本（`import`）
 
-- 顶层独立行：`import "libs/common.mcs";`（路径相对脚本根目录，缺省按 `.mcs` 处理，末尾分号可省略）。共享库放在 `scripts/libs/`；Scripts 页面只扫描脚本根目录这一层的 `.mcs`，`libs/` 不会列为脚本模块。
+- 顶层独立行：`import "libs/common.mcs";`（路径相对脚本根目录，缺省按 `.mcs` 处理，末尾分号可省略）。共享库放在 `scripts/libs/`；Scripts 页面只扫描脚本根目录这一层的 `.mcs`，`libs/` 不会列为脚本模块。脚本与 `libs/` 不内嵌于 jar，随仓库 `scripts/` 与发布脚本包分发；首次使用需复制脚本包到脚本目录后 Refresh → Import Selected（启动只创建缺失的脚本目录，不自动安装脚本或 `libs/`）。
 - 同一库只展开一次；循环导入、缺失文件、越界路径（`../`）报错；库内不允许 `script` 元数据块或 `param` 声明。
 - 库内容在 import 位置内联，与主脚本处于同一全局作用域（无命名空间）；跨文件重复函数名报错；库语法/运行错误映射回原库文件名与行号（如 `at boom() libs/rt.mcs:3:5`）。修改主脚本或库文件后，在 Scripts 页点击 **Refresh** 重新加载（运行中的脚本会重启）；已导入脚本的参数设置保留。
 
@@ -310,6 +312,7 @@
 | `close()` | 关闭该容器（同 `container.close()`） |
 
 - 操作容器期间不要同时调用 `world.*` 交互或手动点击界面槽位。`take`/`deposit` 不会自动重试“部分失败”的堆叠；若结果不满足需求，请检查 `count`/`spaceFor` 后再次调用或按脚本逻辑处理。
+- **脚本层说明（`desert_sand_collector` v3.2）**：满背包触发卸货时，脚本把卸货视为当前流程的中断。返回 `depositPos`（以及满背包中断后返回触发位置）在 `speed > 0`、Air Jump 游走启用且目标在表面/露天时优先 speed + Air Jump（按 `airJumpRoamMaxDistance` 分步，空中同样按 `speed`）；目标被遮挡/在地下/低于玩家 >1 格或 Air Jump 失败时回退 Baritone + speed；`speed=0` 时仅高处目标主动 Air Jump。若触发时触发位置附近仍有未拾取沙掉落物（与拾取相同的 `collectRadius`/地面/放弃过滤），卸货后返回触发位置继续拾取，完成后再开始新搜索；若拾取中再次满背包则再次卸货并返回；若触发时已无未拾取掉落物，则卸货后直接新搜索、不返回。完整行为与限制见 [USER_GUIDE.md](USER_GUIDE.md) §4.3.6。
 
 ## 8. `craft` — 合成
 
@@ -384,6 +387,7 @@
   - 脚本模块 `[Script: <标题>] Started (<文件> v<版本>).` 与 `Stopped (...)` 行（日志自带时间戳）；
   - 少量状态行：Baritone 暂停/恢复、`Baritone #stop`、脚本目录。
 - 宿主任务诊断只在至少一个运行中脚本开启 `debug` 时写入；将 `debug` 设为 `true` 可恢复详细脚本与宿主日志。开启后日志可能包含世界种子、坐标等敏感信息，分享前请脱敏。`chat.*` 消息不受 `debug` 影响；需要玩家可见的结果请使用 `chat.*`，`log.info` 默认只作为调试日志。
+- `desert_sand_collector` v3.2 的卸货返回/中断日志（如 `Return (deposit point): ...`、`Air Jump roam (deposit point)`、`Deposit: interrupting current stage ...`、`returning to (...) to continue pickup`）属脚本 `log.info`，同样受该脚本的 `debug` 参数门控；`log.warn`/`log.error` 始终记录。
 - `cache`：按脚本 ID 命名空间隔离的**字符串**键值缓存。`get(key)`（别名 `read`）、`set(key, value)`（别名 `write`；`value` 为 null 时删除）、`delete(key)`（别名 `remove`，返回是否删除）、`has(key)`、`keys()`、`clear()`。仅存于客户端内存：同一客户端会话内跨脚本停用/重新激活保留，客户端重启/退出后清空，不写磁盘；需要跨重启持久化时使用 `os.writeFile`/`os.readFile`。
 
 ## 11. `os`、`http`、`json`、`items`

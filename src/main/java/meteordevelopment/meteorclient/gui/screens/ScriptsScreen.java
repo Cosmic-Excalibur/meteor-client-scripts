@@ -80,7 +80,7 @@ public class ScriptsScreen extends TabScreen {
         path.tooltip = folder;
         path.color = theme.textSecondaryColor();
 
-        addLine(window, "Only .mcs files directly in this folder (one level).", "Only one level is scanned. Imported scripts get a module under Modules > Scripts.", theme.textSecondaryColor(), 55);
+        addLine(window, "Copy .mcs files from the scripts package into this folder, then Refresh.", "Only one level is scanned; scripts are distributed separately and are not embedded in the jar. Imported scripts get a module under Modules > Scripts.", theme.textSecondaryColor(), 64);
 
         // Toolbar
         WHorizontalList toolbar = window.add(theme.horizontalList()).expandX().widget();

@@ -13,6 +13,7 @@ import meteordevelopment.meteorclient.gui.themes.meteor.widgets.*;
 import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WMeteorDropdown;
 import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WMeteorSlider;
 import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WMeteorTextBox;
+import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WVanillaTextBox;
 import meteordevelopment.meteorclient.gui.themes.meteor.widgets.pressable.*;
 import meteordevelopment.meteorclient.gui.utils.AlignmentX;
 import meteordevelopment.meteorclient.gui.utils.CharFilter;
@@ -233,6 +234,11 @@ public class MeteorGuiTheme extends GuiTheme {
     @Override
     public WTextBox textBox(String text, String placeholder, CharFilter filter, Class<? extends WTextBox.Renderer> renderer) {
         return w(new WMeteorTextBox(text, placeholder, filter, renderer));
+    }
+
+    @Override
+    public WTextBox vanillaTextBox(String text, String placeholder, CharFilter filter) {
+        return w(new WVanillaTextBox(text, placeholder, filter));
     }
 
     @Override

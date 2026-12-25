@@ -91,6 +91,19 @@
 //    briefly out of reach / protected; NOT a network failure) is retried a couple of times, then
 //    skipped for a short while; the script never aborts for it. Network/runtime cancellation still
 //    stops the script.
+//  * Deposit return: returning to `depositPos` uses the same roaming approach as searching.
+//    When `speed > 0` and Air-Jump roaming is enabled, it prioritizes speed + Air-Jump flight:
+//    unsafe/pit positions are escaped first, then Air-Jump moves toward `depositPos` in
+//    `airJumpRoamMaxDistance` steps with `speed` applied in the air (proactive climb for elevated
+//    targets, as in search); if Air-Jump cannot be used (covered/underground, target far below,
+//    or stuck) it falls back to Baritone roaming with `speed` (which itself keeps Air-Jump as a
+//    fallback). With `speed=0`, proactive Air-Jump is only used when the deposit point itself is
+//    higher than the player, matching search-stage behavior.
+//  * Deposit interruption: a full-inventory deposit interrupts the current flow. If unpicked sand
+//    drops remain around the trigger position, after depositing the script returns there, resumes
+//    the pickup stage until done (or interrupted again by a full inventory), and only then starts
+//    a new search phase. If no unpicked drops remain at trigger time, it starts a new search
+//    phase directly without returning.
 //  * Logging: with `debug=false` the client log only gets warnings/errors, script module
 //    start/stop lines and rare state changes; detailed script and host task diagnostics (mining
 //    phases, selected shovel, pickup, Air Jump, speed changes, ...) are written only when
@@ -114,9 +127,9 @@
 
 script "Desert Sand Collector" {
     description: "Automatically farms surface sand in a 1.20.1 desert: searches with Air Jump and Baritone, mines fast sand batches, collects drops on foot or by Air Jump, and fills selected containers.";
-    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster.\n\nRequirements: overworld desert biome, a valid worldSeed and desertY (256 or 316 for 1.20.1), an Efficiency V diamond or netherite shovel with at least minDurability remaining durability in the inventory, and free inventory slots or selected containers. Configure worldSeed, desertY, depositPos and containerBlocks for your world and storage area before starting; the default worldSeed and depositPos are placeholders. containerBlocks selects which containers are filled; the default is chests, trapped chests, barrels and all shulker boxes.\n\nRoaming and pathing: normal roaming has no timeout. The script walks, uses Baritone, and uses Air Jump for ledges, high sand columns and fallbacks. If the player lingers near the same spot for a long time, it tries position corrections (escaping an overhead corner, jumping and stepping to the side or back, or Air Jump); only if the player is still stuck after two corrections does it stop with a Stuck while roaming error. The speed parameter in blocks per second applies on the ground and in the air; after a temporary speed reduction at a block edge it restores the configured speed once movement recovers. Edge oscillation jumps once and continues along the original route direction.\n\nMining and durability threshold: the script clears reachable surface sand in top-down batches, then digs a foot column of at least three blocks per descent run, in batches of up to three blocks with zero extra delay. Fluid-unsafe, cave and void situations stop the descent. Mining stops just below minDurability (at minDurability - 1) and never goes lower; the block that crosses the threshold is allowed. Before each mining call the script reads the held shovel's durability once and mines at most the worst-case-safe count durability - (minDurability - 1): even if every block costs 1 durability, it cannot go below minDurability - 1. If the whole batch fits, all of it is mined; otherwise only that safe chunk is mined and the next call re-reads durability once and continues with the same shovel while it is still above the threshold. Unbreaking (random 1/(Unbreaking + 1) durability loss per block) extends how many chunks are needed, and the shovel ends at minDurability - 1 instead of overshooting; durability is read once per safe chunk, never after every block. When the threshold is reached, the script switches to a spare shovel (Efficiency V, at least minDurability remaining) or fails with a clear message if none exists. Blocks whose mining does not complete because of server rejection, protection or a brief reach issue, but not a network failure, are ignored and retried later instead of stopping the script. The active shovel is re-checked before every phase and batch; it never mines bare-handed. Note: with minDurability=1 the crossing point is 0, so the final block can break the tool before the next switch/failure.\n\nStep: when Meteor's Step module is already active or useStep is enabled, the script borrows Meteor Step at height 1.0 while running if needed, Baritone walks up full blocks without jumping, and the script skips its proactive Air Jump for one-block climbs; Meteor Step's own height/safe-step settings take precedence when it is already active. Baritone's path finder only plans one-block rises: larger Step heights can step up multiple blocks client-side, but servers may reject very large step-ups.\n\nLogging: with debug=false only warnings/errors, script start/stop and rare state changes are logged; detailed script and host task diagnostics require debug=true.\n\nDrop pickup: cave and deep underground drops are ignored. A ground drop with a small y difference and a short walkable route (walkable surface route detour at most 1.6 times the straight line, y difference at most 1.5) is collected on foot, using direct walking for short distances and Baritone for longer ones. Other ground drops use Air Jump straight-line flight: cruise above terrain and the drop y, align to the block centre, then land with one landing Air Jump or directly with No Fall. If the drop is still not picked, the script digs the sand column down, retries adjacent XZ positions, and gives up after the configured attempts unless the drop moves to an untried position. The No Fall option temporarily enables Meteor No Fall when needed.\n\nContainers: when the inventory is full, the script walks to every selected container within depositRadius and fills each one with zero-interval shift-click batches, verifying that every selected container is actually full before a normal stop. Unselected or out-of-radius containers are reported and skipped.\n\nAutoEat: keep AutoEat pause-baritone enabled, which is the default. AutoEat pauses Baritone and the script whenever a script is running, even during stationary mining, and resumes after eating; this prevents shovel and food slot conflicts.\n\nControls and limits: the script obeys Baritone #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface route approximation, not Baritone's exact planner. Air Jump flight is straight-line and only lifts when blocked near the cruise height. Drop pickup gives up when a drop stays trapped in an unreachable gap; digging down for a covered drop may fail if the item is ejected by the falling sand. Strict anti-cheat servers may reject speed or Air Jump. The script changes client-side state only; use it only where automation is allowed.";
+    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster.\n\nRequirements: overworld desert biome, a valid worldSeed and desertY (256 or 316 for 1.20.1), an Efficiency V diamond or netherite shovel with at least minDurability remaining durability in the inventory, and free inventory slots or selected containers. Configure worldSeed, desertY, depositPos and containerBlocks for your world and storage area before starting; the default worldSeed and depositPos are placeholders. containerBlocks selects which containers are filled; the default is chests, trapped chests, barrels and all shulker boxes.\n\nRoaming and pathing: normal roaming has no timeout. The script walks, uses Baritone, and uses Air Jump for ledges, high sand columns and fallbacks. If the player lingers near the same spot for a long time, it tries position corrections (escaping an overhead corner, jumping and stepping to the side or back, or Air Jump); only if the player is still stuck after two corrections does it stop with a Stuck while roaming error. The speed parameter in blocks per second applies on the ground and in the air; after a temporary speed reduction at a block edge it restores the configured speed once movement recovers. Edge oscillation jumps once and continues along the original route direction.\n\nMining and durability threshold: the script clears reachable surface sand in top-down batches, then digs a foot column of at least three blocks per descent run, in batches of up to three blocks with zero extra delay. Fluid-unsafe, cave and void situations stop the descent. Mining stops just below minDurability (at minDurability - 1) and never goes lower; the block that crosses the threshold is allowed. Before each mining call the script reads the held shovel's durability once and mines at most the worst-case-safe count durability - (minDurability - 1): even if every block costs 1 durability, it cannot go below minDurability - 1. If the whole batch fits, all of it is mined; otherwise only that safe chunk is mined and the next call re-reads durability once and continues with the same shovel while it is still above the threshold. Unbreaking (random 1/(Unbreaking + 1) durability loss per block) extends how many chunks are needed, and the shovel ends at minDurability - 1 instead of overshooting; durability is read once per safe chunk, never after every block. When the threshold is reached, the script switches to a spare shovel (Efficiency V, at least minDurability remaining) or fails with a clear message if none exists. Blocks whose mining does not complete because of server rejection, protection or a brief reach issue, but not a network failure, are ignored and retried later instead of stopping the script. The active shovel is re-checked before every phase and batch; it never mines bare-handed. Note: with minDurability=1 the crossing point is 0, so the final block can break the tool before the next switch/failure.\n\nStep: when Meteor's Step module is already active or useStep is enabled, the script borrows Meteor Step at height 1.0 while running if needed, Baritone walks up full blocks without jumping, and the script skips its proactive Air Jump for one-block climbs; Meteor Step's own height/safe-step settings take precedence when it is already active. Baritone's path finder only plans one-block rises: larger Step heights can step up multiple blocks client-side, but servers may reject very large step-ups.\n\nDeposit return: returning to depositPos uses the same roaming approach as searching. When speed > 0 and Air-Jump roaming is enabled, the script prioritizes speed + Air-Jump flight to get back: it escapes unsafe/pit positions first, then Air-Jumps toward depositPos in airJumpRoamMaxDistance steps (speed applied in flight), using proactive climbs for elevated targets like the search phase; if Air-Jump is unavailable (covered/underground, target far below, or stuck) it falls back to Baritone with speed. With speed=0, proactive Air Jump is only used when depositPos is higher than the player.\n\nDeposit interruption: when a full inventory triggers depositing, the current stage is treated as interrupted. If unpicked sand drops remain around the trigger position, after depositing the script returns to that position, resumes pickup, and only then starts a new search round; if a full inventory interrupts pickup again, it deposits and returns again. If no unpicked drops remain at trigger time, it starts a new search round directly without returning.\n\nLogging: with debug=false only warnings/errors, script start/stop and rare state changes are logged; detailed script and host task diagnostics require debug=true.\n\nDrop pickup: cave and deep underground drops are ignored. A ground drop with a small y difference and a short walkable route (walkable surface route detour at most 1.6 times the straight line, y difference at most 1.5) is collected on foot, using direct walking for short distances and Baritone for longer ones. Other ground drops use Air Jump straight-line flight: cruise above terrain and the drop y, align to the block centre, then land with one landing Air Jump or directly with No Fall. If the drop is still not picked, the script digs the sand column down, retries adjacent XZ positions, and gives up after the configured attempts unless the drop moves to an untried position. The No Fall option temporarily enables Meteor No Fall when needed.\n\nContainers: when the inventory is full, the script walks to every selected container within depositRadius and fills each one with zero-interval shift-click batches, verifying that every selected container is actually full before a normal stop. Unselected or out-of-radius containers are reported and skipped.\n\nAutoEat: keep AutoEat pause-baritone enabled, which is the default. AutoEat pauses Baritone and the script whenever a script is running, even during stationary mining, and resumes after eating; this prevents shovel and food slot conflicts.\n\nControls and limits: the script obeys Baritone #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface route approximation, not Baritone's exact planner. Air Jump flight is straight-line and only lifts when blocked near the cruise height. Drop pickup gives up when a drop stays trapped in an unreachable gap; digging down for a covered drop may fail if the item is ejected by the falling sand. Strict anti-cheat servers may reject speed or Air Jump. The script changes client-side state only; use it only where automation is allowed.";
     author: "Astrageldon114";
-    version: "3.1";
+    version: "3.2";
 }
 
 param worldSeed: string = "0" "World seed as a decimal 64-bit signed integer (Overworld 1.20.1 seed; the client does not receive the raw server seed). Set this to your world seed before starting; the default 0 is a placeholder.";
@@ -2507,6 +2520,89 @@ function joinList(items, maxItems) {
     return out;
 }
 
+// True when (tx, ty, tz) is on/near the local surface (so an Air-Jump return lands at the
+// target area rather than on a roof above an underground/covered target).
+function targetOnSurface(tx, ty, tz) {
+    let sy = world.surfaceY(tx, tz);
+    if (sy < 0) return false;
+    return abs((sy + 1.0) - ty) <= 2.5;
+}
+
+// Move toward (tx,tz) with speed + Air Jump, in airJumpRoamMaxDistance steps, stopping once
+// within rng horizontally. Mirrors the search-stage proactive Air-Jump roam but also handles
+// farther deposit points. Returns false when Air Jump cannot be used / makes no progress, so the
+// caller falls back to Baritone roaming (which keeps Air Jump as a fallback too).
+function airJumpRoamToTarget(tx, tz, rng, why) {
+    if (!airJumpRoamEnabled()) return false;
+    let targetX = tx + 0.5;
+    let targetZ = tz + 0.5;
+    let guard = 0;
+    while (guard < 64) {
+        guard++;
+        let dx = targetX - player.x;
+        let dz = targetZ - player.z;
+        let dist = sqrt(dx * dx + dz * dz);
+        if (dist <= rng + 0.5) return true;
+        let info = world.escapeInfo();
+        if (info.underground || info.cave || info.ceilingBlocked) return false;
+        let sy = world.surfaceY(tx, tz);
+        if (sy < 0) return false;
+        // Air Jump exists to climb/fly level; never use it to dive into a lower target.
+        if ((sy + 1.0) - player.y < -1.0) return false;
+        let beforeX = player.x;
+        let beforeZ = player.z;
+        if (!airJumpToward(tx, tz, why)) return false;
+        let mdx = player.x - beforeX;
+        let mdz = player.z - beforeZ;
+        if (sqrt(mdx * mdx + mdz * mdz) < 0.5) return false;
+    }
+    return false;
+}
+
+// Return to a position using the same roaming approach as search. Escape unsafe/pit positions
+// first; when speed + Air-Jump roaming are enabled (and the target is on the surface and not
+// covered), prioritize speed + Air-Jump flight; otherwise (or if Air-Jump fails) use Baritone
+// roaming with speed (which keeps Air-Jump as its fallback). `why` is used in logs.
+function roamReturnTo(tx, ty, tz, rng, why) {
+    let startInfo = world.escapeInfo();
+    if (isUnsafePosition(startInfo)) {
+        if (params.debug) logDebug("Return (" + why + "): escaping unsafe position first (underground=" + startInfo.underground + ", cave=" + startInfo.cave + ", pit=" + startInfo.pit + ").");
+        ensureSafePosition(startInfo);
+        opPause();
+    }
+    let curInfo = world.escapeInfo();
+    let surfaceOk = targetOnSurface(tx, ty, tz);
+    let airTry = airJumpRoamEnabled() && surfaceOk && !curInfo.underground && !curInfo.cave && !curInfo.ceilingBlocked
+        && (params.speed > 0.0 || shouldAirJumpTo(tx, tz));
+    let ok = false;
+    if (airTry) {
+        let dx = tx + 0.5 - player.x;
+        let dz = tz + 0.5 - player.z;
+        let dist = sqrt(dx * dx + dz * dz);
+        log.info("Return (" + why + "): prioritizing speed + Air Jump to (" + tx + ", " + ty + ", " + tz + "); dist=" + dist + ", speed=" + params.speed + ".");
+        if (airJumpRoamToTarget(tx, tz, rng, why)) {
+            waitOnGround(20);
+            let afterAir = world.escapeInfo();
+            if (isUnsafePosition(afterAir)) ensureSafePosition(afterAir);
+            ok = true;
+            log.info("Return (" + why + "): Air Jump reached (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ").");
+        } else {
+            log.info("Return (" + why + "): Air Jump did not complete; falling back to Baritone with speed.");
+        }
+    }
+    let opts = roamingOpts({ stallTicks: 40 });
+    if (!ok) ok = roamMoveXZ(tx, tz, rng, why, opts);
+    if (!ok) {
+        if (inCaveOrUnderground(world.escapeInfo())) ensureSafePosition(world.escapeInfo());
+        ok = roamMoveXZ(tx, tz, rng + 1, why, opts);
+    }
+    if (ok) {
+        ensureSafePosition();
+        opPause();
+    }
+    return ok;
+}
+
 // Walk within interaction reach of a container before opening it: containers a few blocks away
 // (still inside depositRadius) can be outside the 4.5-block interaction reach and would otherwise
 // be skipped. Moving to each container also lets the script fill containers spread around the
@@ -2544,19 +2640,12 @@ function depositOrFinish() {
 
     let dp = params.depositPos;
     log.info("Inventory full (" + sandNow + " sand); moving to deposit point (" + dp.x + ", " + dp.y + ", " + dp.z + ").");
-    let depOpts = roamingOpts({ stallTicks: 40 });
-    // Normal roaming to the deposit point has no timeout; only long-stuck after corrections
-    // raises an error (inside roamMoveXZ).
-    let ok = roamMoveXZ(dp.x, dp.z, 2, "deposit point", depOpts);
-    if (!ok) {
-        if (inCaveOrUnderground(world.escapeInfo())) {
-            ensureSafePosition(world.escapeInfo());
-        }
-        ok = roamMoveXZ(dp.x, dp.z, 3, "deposit point", depOpts);
-    }
+    // Same roaming approach as search, with speed + Air-Jump prioritized when both are enabled
+    // (see roamReturnTo); normal roaming has no timeout, only long-stuck after corrections
+    // raises an error.
+    let ok = roamReturnTo(dp.x, dp.y, dp.z, 2, "deposit point");
+    if (!ok) ok = roamReturnTo(dp.x, dp.y, dp.z, 3, "deposit point");
     if (!ok) fail("Could not move to deposit point (" + dp.x + ", " + dp.z + ") (cave/underground escape failed).");
-    ensureSafePosition();
-    opPause();
 
     let radius = int(params.depositRadius);
     let containers = world.containersNear([dp.x, dp.y, dp.z], radius);
@@ -2735,6 +2824,83 @@ function depositOrFinish() {
     return false;
 }
 
+// Count eligible, not-given-up sand drops still waiting to be picked up near a position.
+// Uses the same query/filters as collectDrops so "unpicked drops remain" matches what pickup
+// would actually collect.
+function unpickedSandDrops(pos) {
+    let drops = world.itemDrops(pos, int(params.collectRadius), [SAND], { groundOnly: true, maxRelativeDepth: 3.5, maxCoverDepth: 8.0 });
+    let count = 0;
+    for (let d in drops) {
+        if (d.removed) continue;
+        let key = "e" + int(d.entityId);
+        let st = dropStates[key];
+        if (st != null && st.ignored == true) {
+            let moved = dropStateMovedOffTried(st, d.pos, params.pickupGiveUpRadius);
+            let atTried = dropStateAtTriedXyz(st, d.pos);
+            if (!(moved && !atTried)) continue;
+        }
+        count++;
+    }
+    return count;
+}
+
+// When inventory is full, depositing is an interruption of the current flow. Save the trigger
+// position; if unpicked sand drops remain there at trigger time, return to that position after
+// depositing and resume pickup, then let the main loop continue to a new search phase. If no
+// unpicked drops remain at trigger time, do not return. Repeated full inventories during the
+// resumed pickup trigger another deposit interruption (with the new trigger position).
+function handleDepositInterruption() {
+    let guard = 0;
+    while (guard < 32) {
+        guard++;
+        if (!inv.isFull()) return false;
+        if (inv.count(SAND) <= 0) fail("Inventory is full and contains no sand; cannot collect more drops.");
+
+        let triggerPos = player.pos;
+        let triggerBlock = player.blockPos;
+        let triggerX = player.x;
+        let triggerY = player.y;
+        let triggerZ = player.z;
+        let dropsAtTrigger = unpickedSandDrops(triggerPos);
+        log.info("Deposit: interrupting current stage at (" + triggerBlock.x + "," + triggerBlock.y + "," + triggerBlock.z + "); unpicked sand drops=" + dropsAtTrigger + ".");
+
+        if (depositOrFinish()) return true;
+
+        // Deposit can fail to free inventory space (containers full / transient open failure);
+        // retry once before deciding anything, matching the old flow's one retry.
+        if (inv.isFull()) {
+            log.warn("Deposit: inventory is still full after deposit; retrying deposit once.");
+            if (depositOrFinish()) return true;
+        }
+
+        let dropsNow = dropsAtTrigger > 0 ? unpickedSandDrops(triggerPos) : 0;
+        if (dropsAtTrigger > 0 && dropsNow > 0) {
+            let backX = int(floor(triggerX));
+            let backY = triggerY;
+            let backZ = int(floor(triggerZ));
+            let bdx = backX + 0.5 - player.x;
+            let bdz = backZ + 0.5 - player.z;
+            let backDist = sqrt(bdx * bdx + bdz * bdz);
+            log.info("Deposit: " + dropsNow + " unpicked sand drop(s) remain at the interrupt position; returning to (" + backX + "," + int(floor(triggerY)) + "," + backZ + ") to continue pickup (dist=" + backDist + ").");
+            if (backDist > 2.0) {
+                let backOk = roamReturnTo(backX, backY, backZ, 2, "pickup return");
+                if (!backOk) log.warn("Deposit: could not return to the interrupt position; continuing pickup from the deposit area.");
+            }
+            collectDrops();
+            stagePause();
+            if (inv.isFull() && inv.count(SAND) > 0) {
+                log.info("Deposit: inventory filled again during resumed pickup; interrupting again for deposit.");
+                continue;
+            }
+            return false;
+        }
+
+        log.info("Deposit: no unpicked sand drops remain at the interrupt position; starting a new search without returning.");
+        return false;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // Startup
 // ---------------------------------------------------------------------------
@@ -2795,13 +2961,8 @@ function main() {
         // 2. Full inventory is handled before mining too: with no sand it is an error, with sand
         //    it deposits / exits normally when containers cannot take any more.
         if (inv.isFull()) {
-            if (inv.count(SAND) <= 0) fail("Inventory is full and contains no sand; cannot collect more drops.");
-            if (depositOrFinish()) return;
-            collectDrops();
+            if (handleDepositInterruption()) return;
             stagePause();
-            if (inv.isFull()) {
-                if (depositOrFinish()) return;
-            }
             continue;
         }
 
@@ -2814,12 +2975,10 @@ function main() {
             collectDrops();
             stagePause();
             if (inv.isFull()) {
-                if (depositOrFinish()) return;
-                collectDrops();
-                stagePause();
-                if (inv.isFull()) {
-                    if (depositOrFinish()) return;
-                }
+                // Depositing interrupts the current flow. If drops were still unpicked at
+                // trigger time, handleDepositInterruption returns to the trigger position and
+                // resumes pickup; otherwise it goes straight to the next search phase.
+                if (handleDepositInterruption()) return;
             }
             ensureSafePosition();
             cacheEntry.lifetime = 0;

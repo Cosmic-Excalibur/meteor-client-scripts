@@ -45,7 +45,7 @@ public abstract class LeftRightListSettingScreen<T> extends WindowScreen {
     @Override
     public void initWidgets() {
         // Filter
-        filter = add(theme.textBox("", getSearchPlaceholder())).minWidth(400).expandX().widget();
+        filter = add(theme.vanillaTextBox("", getSearchPlaceholder())).minWidth(400).expandX().widget();
         filter.setFocused(true);
         filter.action = () -> {
             filterText = filter.get().trim();

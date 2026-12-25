@@ -1,17 +1,62 @@
 # Changelog
 
-本文件记录 Meteor Client Scripts 的公开版本变更。当前包含 `v0.2.0-alpha` 与历史版本 `v0.1.0-alpha`。
+本文件记录 Meteor Client Scripts 的公开版本变更。当前版本为 `v0.2.1-alpha`；历史版本为 `v0.2.0-alpha`（Release 仍可用）与 `v0.1.0-alpha`（仅保留源码历史，无 Release）。
+
+## [v0.2.1-alpha] - 2026-12-25
+
+**第三个公开 alpha 版本（预发布）。** 基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），在 `v0.2.0-alpha` 基础上改进选择器搜索与字体、将脚本改为与 jar 分离分发，并更新 `desert_sand_collector.mcs` v3.2 的卸货返回与中断续拾行为；宿主脚本 API 未变。
+
+### 选择器与搜索
+
+- ID 搜索改为**仅匹配注册表 ID 的 path**，忽略所有命名空间（目标与查询两侧）：`minecraft:stone` 等价于 `stone`，`create:zinc` 等价于 `zinc`；`minec` 只匹配矿车类 path（`minecart`），不再匹配全部 `minecraft:*`。不区分大小写，空格按 `_` 处理；精确 > 前缀 > 子串排序，名称匹配保留原行为。适用于方块列表、方块设置、方块数据与实体类型选择器；物品/声音等其他选择器仍仅按名称搜索。
+- 选择器搜索框改用 **Minecraft 自带字体**（文本、占位符、选区、光标）：英文与中文查询（如 `石头`、`僵尸`）及占位符 `Search name or ID` 在框内均可见；占位符透明度有可读下限（150）。仅方块/实体选择器搜索框（方块列表等 LeftRight 选择器、方块设置、方块数据、实体列表）改用，Notebot/其他输入框仍为 Meteor 字体。
+- 列表/分组标题与 Meteor 设置项仍为英文；v0.2.0 的选择器真实实体模型图标等改动保留。
+
+### 脚本分发与启动行为
+
+- jar 不再内嵌任何脚本或 `assets/meteor-client/scripts/`；脚本改为随仓库 `scripts/` 与发布脚本包 `meteor-client-scripts-v0.2.1-alpha-scripts.zip` 单独分发（4 个 `.mcs` + `libs/common.mcs`）。
+- 启动只在脚本目录不存在时创建该目录（空），**不会**自动安装脚本或 `libs/`、不创建 `libs/`、不改写已有文件；已有脚本目录与导入设置不受影响。
+- 新用户需把脚本包复制到脚本目录，再在 Scripts 页点击 **Refresh** → 勾选 → **Import Selected**；首次打开 Scripts 页 Available(0)/Imported(0) 属正常。
+
+### 附带脚本
+
+- `desert_sand_collector.mcs` **v3.2**（30 个参数，无新增；宿主脚本 API 未变）：
+  - 返回 `depositPos`（及满背包中断后返回触发位置）与搜索阶段游走一致：`speed > 0`、Air Jump 游走启用且目标在表面/露天时优先 speed + Air Jump（按 `airJumpRoamMaxDistance` 分步，空中同样按 `speed`）；目标被遮挡/在地下/低于玩家 >1 格或 Air Jump 失败时回退 Baritone + speed；`speed=0` 时仅高处目标主动 Air Jump。日志：`Return (deposit point): prioritizing speed + Air Jump...`、`Air Jump roam (deposit point)`。
+  - 满背包卸货视为当前流程中断：触发位置附近仍有未拾取沙掉落物（与拾取相同的 `collectRadius`/地面/放弃过滤）时，卸货后返回触发位置继续拾取，完成后再开始新搜索；若拾取中再次满背包则再次卸货并返回；若触发时已无未拾取掉落物，则卸货后直接开始新搜索、不返回。日志：`Deposit: interrupting current stage ...; unpicked sand drops=N.`、`returning to (...) to continue pickup`、`no unpicked sand drops remain ... starting a new search without returning.`。
+  - 限制：Air Jump 优先仅用于表面/露天且目标低于玩家不超过 1 格；目标被遮挡/在地下/低于玩家 >1 格或 Air Jump 失败时回退 Baritone+speed；`collectRadius` 外、已放弃或洞穴内掉落物不计数；返回失败仅警告并在 deposit 区域继续拾取；长距离或复杂地形下的返回与多次连续中断建议先在测试环境验证。
+- 其他附带脚本仍为 **1.0**：`loot_collector.mcs`、`string_duper_repair.mcs`、`demo_module_borrow.mcs` 与 `libs/common.mcs`。
+- 公开 `scripts/` 使用脱敏占位默认值：`worldSeed = "0"`、`depositPos = [0, 64, 0]`、`loot_collector` 的 `pos1`/`pos2`、`string_duper_repair` 的 `pos1`/`pos2` 均为占位值，使用前需自行配置。
+
+### 升级说明
+
+- 直接替换 jar 即可保留配置、脚本目录文件与已导入脚本；不要同时保留原版 Meteor 或旧副本（mod id 冲突）。
+- jar 不再内嵌脚本且不会自动覆盖：用发布脚本包（或仓库 `scripts/`）中的 `desert_sand_collector.mcs`（3.2）覆盖脚本目录里的旧文件，再在 Scripts 页点击 **Refresh**；已有 30 个参数设置保留，无需新增参数。
+- 其他附带脚本与 `libs/common.mcs` 未变，无需替换；`loot_collector.mcs`/`string_duper_repair.mcs` 依赖 `scripts/libs/common.mcs`，复制脚本包时请保留 `scripts/libs/`。
+- 全新安装（或脚本目录为空）：先复制完整 `scripts/`，再 Refresh → Import Selected。
+
+### 已知限制
+
+- 选择器：ID 搜索只按 path 做精确/前缀/子串匹配（无模糊拼写纠错；查询中的冒号一律视为命名空间分隔）；仅方块/实体选择器支持 ID 搜索；仅选择器搜索框改用 MC 字体（Notebot/其他输入框仍为自定义字体），占位符 alpha 下限 150；列表/分组标题仍为英文；实体图标为实时渲染（仅可见行），玩家为通用 Steve、末影龙较小偏暗、巨人复用僵尸、少数类型使用可见物品回退；未做 GPU 性能基准。
+- 脚本分发：jar 不含脚本；启动不会自动补全缺失脚本或 `libs/`，需手动复制脚本包后 Refresh → Import Selected（无文件选择器）；空目录时 Scripts 页 Available(0)/Imported(0) 属正常。
+- 沙漠采集器 v3.2：Air Jump 优先仅用于表面/露天且目标低于玩家不超过 1 格；目标被遮挡/在地下/低于玩家 >1 格或失败时回退 Baritone+speed；`speed=0` 仅高处目标主动 Air Jump；未拾取掉落物仅统计触发位置 `collectRadius` 内合格且未放弃的掉落物（洞穴/超半径不计）；返回失败仅警告并在 deposit 区域继续拾取。
+- `v0.2.0-alpha` 的 Step、速度限速、日志门控等限制与 `v0.1.0-alpha` 的已知限制继续适用，详见下方对应条目与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+
+### 获取
+
+- 发布页：[GitHub Releases — v0.2.1-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.1-alpha)（预发布）
+- 附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.1-alpha-scripts.zip`
+- 安装说明、脚本配置与已知问题见 [README.md](README.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
 
 ## [v0.2.0-alpha] - 2026-12-25
 
-**第二个公开 alpha 版本（预发布）。** 基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），在 `v0.1.0-alpha` 基础上改进方块/实体选择器、Baritone 步进与自定义速度的边缘处理，并精简默认日志输出。
+**历史版本（第二个公开 alpha，预发布）。** 基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），在 `v0.1.0-alpha` 基础上改进方块/实体选择器、Baritone 步进与自定义速度的边缘处理，并精简默认日志输出。
 
 ### 选择器与搜索
 
 - 方块设置、方块数据、方块列表选择器与实体类型选择器的名称改用 **Minecraft 自带字体**，中文等翻译名称可正常显示；此前 Meteor 自定义 GUI 字体缺字导致翻译名称空白的问题已修复。列表/分组标题（如 `Select entities`、`Animals`）与 Meteor 设置项仍为英文文案。
 - 实体选择器每行显示**真实实体模型图标**（不使用刷怪蛋）：玩家使用通用 Steve 模型；巨人复用僵尸模型；`PAINTING`、`FALLING_BLOCK`、`MARKER`、`INTERACTION` 与三类 display 实体使用可见物品回退（画、沙、屏障、草方块、物品展示框、命名牌；创建失败→屏障）。图标按 32×32 单元格缩放并用 GL scissor 裁剪到本格，只渲染可见行，不遮挡相邻行。
-- 原有搜索框（无新增输入框，占位提示 `Search name or ID`）现在同时匹配**当前语言名称与注册表 ID**：ID 搜索不区分大小写，支持不带命名空间的 path（`oak_planks`、`stone`、`zombie`、`zombie_villager`）和完整 ID（`minecraft:stone`、`minecraft:oak_planks`），空格按 `_` 处理（`oak planks`）；ID 匹配按精确 > 前缀 > 子串排序并排在仅名称匹配之前，名称搜索行为保留。适用于方块列表、方块设置选择器、方块数据选择器与实体类型选择器；物品等其他选择器仍仅按名称搜索。
-- 已知限制：CJK 搜索词可正确过滤结果，但搜索框本身仍使用 Meteor 自定义字体，输入的中文可能显示为空白（结果仍正常过滤）；末影龙图标较小偏暗；图标为实时渲染（未做纹理缓存，仅渲染可见行），未做 GPU 性能基准。
+- 原有搜索框（无新增输入框，占位提示 `Search name or ID`）现在同时匹配**当前语言名称与注册表 ID**：ID 搜索不区分大小写，支持不带命名空间的 path（`oak_planks`、`stone`、`zombie`、`zombie_villager`）和完整 ID（`minecraft:stone`、`minecraft:oak_planks`），空格按 `_` 处理（`oak planks`）；ID 匹配按精确 > 前缀 > 子串排序并排在仅名称匹配之前，名称搜索行为保留。适用于方块列表、方块设置选择器、方块数据选择器与实体类型选择器；物品等其他选择器仍仅按名称搜索。（`v0.2.1-alpha` 起改为忽略命名空间、仅匹配 path，见上。）
+- 已知限制：CJK 搜索词可正确过滤结果，但搜索框本身仍使用 Meteor 自定义字体，输入的中文可能显示为空白（结果仍正常过滤；`v0.2.1-alpha` 已改用 Minecraft 字体，见上）；末影龙图标较小偏暗；图标为实时渲染（未做纹理缓存，仅渲染可见行），未做 GPU 性能基准。
 
 ### Step、Baritone 与移动
 
@@ -26,23 +71,23 @@
 - 日志精简：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度禁用/恢复、Direct walk、挖掘阶段、选铲等）不再写入客户端日志。
 - 仍会写入：`log.warn`、`log.error`；启动/参数校验错误与运行时 `fail()`/未捕获错误（除日志外，游戏中仍在聊天栏显示）；脚本模块 `[Script: <标题>] Started (<文件> v<版本>).` / `Stopped (...)` 行（带时间戳）；少量状态行（Baritone 暂停/恢复、Baritone `#stop`、脚本目录）。
 - `debug=true` 时恢复详细脚本与宿主日志；未声明 `debug` 参数的脚本只产生警告/错误与生命周期日志。
-- 内置脚本 `debug` 参数说明、[docs/SCRIPT_API.md](docs/SCRIPT_API.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md) 已同步更新；开启 `debug=true` 后日志可能包含种子与坐标，分享前请脱敏。
+- 附带脚本 `debug` 参数说明、[docs/SCRIPT_API.md](docs/SCRIPT_API.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md) 已同步更新；开启 `debug=true` 后日志可能包含种子与坐标，分享前请脱敏。
 
-### 内置脚本
+### 附带脚本
 
 - `desert_sand_collector.mcs` **v3.1**：30 个参数（新增 `useStep`），保留 v3.0 的种子沙漠区域搜索、最近沙簇优先、流水线批量挖掘与脚下竖井、耐久阈值/最坏情况安全分块、备用铲切换、步行/Air Jump 拾取、向下挖沙/邻位重试、容器卸货校验、防洞穴与流体安全、正常游走无超时/卡住纠正、AutoEat/Baritone 协同等；新增 Step 协同与 1 格抬升不主动 Air Jump、速度感知的 Baritone 边缘限速、`debug` 详细日志开关。
-- 其他内置脚本仍为 **1.0**：`loot_collector.mcs`、`string_duper_repair.mcs`、`demo_module_borrow.mcs` 与 `libs/common.mcs`。
-- 公开 `scripts/` 与 jar 内置脚本使用脱敏占位默认值：`worldSeed = "0"`、`depositPos = [0, 64, 0]`、`loot_collector` 的 `pos1`/`pos2`、`string_duper_repair` 的 `pos1`/`pos2` 均为占位值，使用前需自行配置。
+- 其他附带脚本仍为 **1.0**：`loot_collector.mcs`、`string_duper_repair.mcs`、`demo_module_borrow.mcs` 与 `libs/common.mcs`。
+- 公开 `scripts/` 使用脱敏占位默认值：`worldSeed = "0"`、`depositPos = [0, 64, 0]`、`loot_collector` 的 `pos1`/`pos2`、`string_duper_repair` 的 `pos1`/`pos2` 均为占位值，使用前需自行配置。
 
 ### 升级说明
 
-- 内置脚本**不会自动覆盖**：用 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）替换脚本目录里的旧文件，再在 Scripts 页点击 **Refresh**（也可删除旧文件后重启客户端重新安装）。
-- 已导入脚本的参数设置会保留；旧版 29 个参数继续兼容，新增的 `useStep` 默认为 `true`。其他内置脚本与 `libs/common.mcs` 未变，无需替换。
-- 直接替换 jar 即可保留配置与脚本；不要同时保留原版 Meteor 或旧副本（mod id 冲突）。
+- 从 `v0.1.0-alpha` 升级到 `v0.2.0-alpha`：用 `meteor-client-scripts-v0.2.0-alpha-scripts.zip` 中的 `desert_sand_collector.mcs`（3.1）替换脚本目录里的旧文件，再在 Scripts 页点击 **Refresh**。
+- 已导入脚本的参数设置会保留；旧版 29 个参数继续兼容，新增的 `useStep` 默认为 `true`。其他附带脚本与 `libs/common.mcs` 未变，无需替换。
+- 直接替换 jar 即可保留配置与脚本；不要同时保留原版 Meteor 或旧副本（mod id 冲突）。（`v0.2.1-alpha` 起 jar 不再内嵌脚本，升级方式见上。）
 
 ### 已知限制
 
-- 选择器：列表/分组标题与 Meteor 设置项仍为英文；中文搜索词能过滤结果但搜索框输入的中文可能显示为空白；实体图标为实时渲染（仅可见行），玩家为通用 Steve、末影龙图标较小偏暗、巨人复用僵尸、少数类型使用可见物品回退；未做 GPU 性能基准。
+- 选择器：列表/分组标题与 Meteor 设置项仍为英文；中文搜索词能过滤结果但搜索框输入的中文可能显示为空白（`v0.2.1-alpha` 已改用 Minecraft 字体，见上）；实体图标为实时渲染（仅可见行），玩家为通用 Steve、末影龙图标较小偏暗、巨人复用僵尸、少数类型使用可见物品回退；未做 GPU 性能基准。
 - Step：Baritone 寻路只规划 1 格上升；高度 >1 仅具备客户端跨多格能力（2/5 格实测），普通服务器会限制较大 step-up（100 格会被 Paper `moved too quickly` 拉回），不要依赖；`useStep=true` 默认会借用 Step，不想脚本启用且 Meteor Step 未开启时需设 `useStep=false`；脚本仅在约 1 格抬升时抑制主动 Air Jump，≥1.5 格高柱仍用 Air Jump。
 - 速度限速：只在宿主同 tick 按当前/下一移动、转向、高度变化与横偏限速，不改变 Baritone 的寻路代价、落地预测或格级几何；极高 speed、连续急转或复杂地形仍可能需要降低 speed；未重跑长距离自然沙漠全流程。
 - 日志：`debug=false` 时详细进度/任务诊断不可见；开启 `debug=true` 后日志可能包含世界种子、坐标等敏感信息。
@@ -55,9 +100,9 @@
 
 ## [v0.1.0-alpha] - 2026-12-25
 
-**Meteor Client Scripts 的首个公开 alpha 版本。**
+**历史版本（Meteor Client Scripts 的首个公开 alpha）。**
 
-基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），新增完整的 MCScript 脚本模块系统、脚本管理界面、宿主 API 与内置自动化脚本。发布附件包含 `meteor-client-0.5.4-scripts.jar` 与脚本包（`scripts/`）。请先在单人世界或允许自动化的环境验证。
+基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），新增完整的 MCScript 脚本模块系统、脚本管理界面、宿主 API 与附带自动化脚本。发布附件包含 `meteor-client-0.5.4-scripts.jar` 与脚本包（`scripts/`）。请先在单人世界或允许自动化的环境验证。
 
 ### 脚本系统
 
@@ -92,7 +137,7 @@
 - Freecam 的 `toggle-on-damage` 采用延迟伤害判定：仅在生命值或伤害吸收实际下降时关闭，No Fall 等无伤跌落不会误关。
 - 修复 Scripts 页面刷新/导入等重载后顶部标签栏消失的问题。
 
-### 内置脚本
+### 附带脚本
 
 - `desert_sand_collector.mcs` **v3.0**：沙漠地表沙子自动采集器，29 个参数，涵盖种子沙漠区域搜索、最近沙簇优先、流水线批量挖掘、脚下竖井下降（每批最多 3 格、间隔 0、每轮至少 3 格）、耐久阈值与最坏情况安全分块、备用铲切换、步行/Air Jump 掉落物拾取、向下挖沙与邻位重试、容器卸货校验、防洞穴与流体安全、Air Jump burst 攀爬、`speed` 速度覆盖、非网络挖矿失败重试/临时跳过、正常游走无超时与卡住纠正、Baritone 控制、AutoEat 协同等。默认种子/坐标均为占位值，使用前需配置。
 - `loot_collector.mcs` **v1.0**：从 `pos1` 的箱子/陷阱箱/木桶取出目标物品；若没有，则前往 `pos2` 附近最近的有箱驴处取物；移动/打开重试并校验数量，异常时报错停止。

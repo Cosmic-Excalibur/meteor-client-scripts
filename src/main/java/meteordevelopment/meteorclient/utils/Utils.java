@@ -261,19 +261,29 @@ public class Utils {
      *
      * @return 3 for an exact match, 2 for a prefix match, 1 for a substring match, 0 for no match
      */
+    /**
+     * Scores an ID search against the registry path only. Namespaces (including {@code minecraft:}
+     * and any mod namespace) are ignored on both sides, so searching {@code minec} matches
+     * {@code minecart}-like paths instead of every {@code minecraft:*} entry, and typing a full
+     * ID such as {@code minecraft:stone} or {@code modid:zinc} searches for {@code stone}/{@code zinc}.
+     */
     public static int searchId(Identifier id, String filter) {
         if (id == null || filter == null) return 0;
 
         String f = filter.trim().toLowerCase(Locale.ROOT);
         if (f.isEmpty()) return 0;
 
+        // Ignore any namespace in the query as well: "minecraft:stone" -> "stone", "mod:zinc" -> "zinc".
+        int colon = f.indexOf(':');
+        if (colon >= 0) f = f.substring(colon + 1).trim();
+        if (f.isEmpty()) return 0;
+
         String spaced = f.replace(' ', '_');
         String path = id.getPath().toLowerCase(Locale.ROOT);
-        String full = id.toString().toLowerCase(Locale.ROOT);
 
-        if (path.equals(f) || path.equals(spaced) || full.equals(f) || full.equals(spaced)) return 3;
-        if (path.startsWith(f) || path.startsWith(spaced) || full.startsWith(f) || full.startsWith(spaced)) return 2;
-        if (path.contains(f) || path.contains(spaced) || full.contains(f) || full.contains(spaced)) return 1;
+        if (path.equals(f) || path.equals(spaced)) return 3;
+        if (path.startsWith(f) || path.startsWith(spaced)) return 2;
+        if (path.contains(f) || path.contains(spaced)) return 1;
 
         return 0;
     }

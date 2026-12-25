@@ -114,6 +114,15 @@ public abstract class GuiTheme implements ISerializable<GuiTheme> {
         return textBox(text, (text1, c) -> true, null);
     }
 
+    /** Text box rendered with Minecraft's own font (supports CJK and other translated text). */
+    public abstract WTextBox vanillaTextBox(String text, String placeholder, CharFilter filter);
+    public WTextBox vanillaTextBox(String text, String placeholder) {
+        return vanillaTextBox(text, placeholder, (text1, c) -> true);
+    }
+    public WTextBox vanillaTextBox(String text) {
+        return vanillaTextBox(text, null, (text1, c) -> true);
+    }
+
     public abstract <T> WDropdown<T> dropdown(T[] values, T value);
     public <T extends Enum<?>> WDropdown<T> dropdown(T value) {
         Class<?> klass = value.getClass();
