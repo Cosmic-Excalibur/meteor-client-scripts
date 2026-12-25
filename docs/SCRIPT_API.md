@@ -18,7 +18,7 @@
 - 所有运行中脚本服从 Baritone 暂停状态：`#pause`（`#p`、`#paws`）或来自 AutoEat/AutoGap 的 `pause-baritone`、宏、Baritone `chatControl` 等其他来源的暂停都会生效；`#resume`（`#r`、`#unpause`、`#unpaws`）恢复。
 - 暂停期间：`sleep`、`sleepMillis`、宿主调用与客户端 tick 任务阻塞/冻结；`world.mine`、`world.mineBatch`、`moveTo`/`moveToXZ`、`airJumpTo`/`airJumpPickup` 的超时**不计暂停 tick**；客户端状态修改延后到恢复后执行。Baritone 路径随 Baritone 暂停；`walkTo` 与 Air Jump 任务暂停时停止水平运动并清除速度覆盖/空速，恢复后继续；移动结束/取消时清除速度覆盖。
 - 取消/停止清理不受暂停影响，会立即在客户端线程执行；`#stop`/`#cancel` 可随时停止被暂停的脚本。
-- AutoEat 自身不会因打开物品栏、聊天栏、Meteor 界面或多人暂停菜单而暂停；有脚本运行时 AutoEat 进食会暂停 Baritone 与脚本（`Scripts paused (Baritone paused)`）并在吃完后恢复（即使物品栏打开），因此脚本不会与进食争抢主手槽位。若 Baritone 已被 `#pause` 暂停，AutoEat 吃完后不会自动恢复；单人暂停会冻结世界与进食。详见 [USER_GUIDE.md](USER_GUIDE.md) 的 AutoEat FAQ。
+- 有脚本运行时，AutoEat 进食会暂停 Baritone 与脚本（`Scripts paused (Baritone paused)`）并在吃完后恢复，因此脚本不会与进食争抢主手槽位；脚本也会等待物品使用结束再切铲。
 
 ### 1.3 激活、结束、错误与取消
 

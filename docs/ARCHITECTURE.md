@@ -42,7 +42,7 @@
 
 **宿主协同要点**
 
-- `AutoEat`：`pause-baritone` 开启时，只要 Baritone 在寻路**或**任一脚本处于激活状态（`ScriptManager.hasRunningScripts()`），开始进食就向 Baritone 发送 `pause`，结束进食后仅在本次由 AutoEat 发出暂停时 `resume`；若 Baritone 已被其他来源暂停（如手动 `#pause`）则跳过，不抢占也不自动恢复。AutoEat 本身不检查当前界面或游戏暂停状态：打开物品栏/聊天栏/Meteor 界面/多人暂停菜单时仍会继续进食至完成；单人游戏暂停会冻结集成服务端，进食随世界一起暂停（文档行为，未改 AutoEat 代码）。
+- `AutoEat`：`pause-baritone` 开启时，只要 Baritone 在寻路**或**任一脚本处于激活状态（`ScriptManager.hasRunningScripts()`），开始进食就向 Baritone 发送 `pause`，结束进食后仅在本次由 AutoEat 发出暂停时 `resume`；若 Baritone 已被其他来源暂停（如手动 `#pause`）则跳过，不抢占也不自动恢复。
 - `Step` 与 `MovementStepMixin`：`Step` 激活时记录原 `stepHeight`/Baritone `assumeStep`/`sprintAscends`；`onTick` 按 `active-when`/`safe-step` 判断当前是否真正可步进且 `height >= 1`，仅在可步进时设置玩家 `stepHeight`、Baritone `assumeStep=true`、`sprintAscends=false`，否则恢复激活时记录的原值（`onDeactivate` 全部恢复）。`MovementStepMixin` 在 Baritone `Movement.update` 返回时，对“着地、非水/岩浆、实际 stepHeight ≥ 1、非 Parkour/Pillar、上升 1..floor(stepHeight)”的移动清除被强制的 JUMP；水上升、跑酷与立柱保留跳跃。脚本 `useStep` 通过借用/沿用 Step 启用该能力（见 §1 脚本 v3.1）。
 - `ScriptSpeedControl`：BARITONE 模式在 `PlayerMoveEvent` 中覆盖水平速度的同时，于同一 tick 读取当前 Baritone 路径的当前/下一移动并限速（特殊移动 4.5、跳跃上升/下降/转向 5.6、Step 上升 8.0、横偏 >0.40 格 5.6；直行保持请求且不超过请求）；`MoveSession` 的近目标减速与振荡回退作为第二层保留。
 - `Freecam`：`toggle-on-damage` 收到伤害事件后先记录生命/伤害吸收基线，最多等待 4 个客户端 tick；只有生命或吸收实际下降才关闭 Freecam 并提示 `Toggled off because you took damage.`，无生命损失（如 No Fall 生效）时静默忽略；死亡消息（`toggle-on-death`）与离开世界（`toggle-on-log`）分别关闭 Freecam。
@@ -148,7 +148,7 @@
 
 - Gradle 8.1.1 wrapper；Fabric Loom 1.2-SNAPSHOT；Java 17；Minecraft 1.20.1、Yarn `1.20.1+build.1`、Fabric Loader 0.14.21、Fabric API 0.84.0+1.20.1；内嵌 Baritone（`modInclude`）与 `launch` 子项目（shadow）。
 - `build.gradle` 将 `remapJar` 产物固定命名为 `meteor-client-0.5.4-scripts.jar`（`mod_version=0.5.4`、`archives_base_name=meteor-client`）；`fabric.mod.json` 的 `id` 仍为 `meteor-client`，版本 0.5.4。
-- `MovementStepMixin` 注册在 `src/main/resources/meteor-client-baritone.mixins.json`（`required: true`、`compatibilityLevel: JAVA_17`）；`GuiRenderer`/`GuiTheme` 增加 vanilla 文字/实体图标入口。项目发布版本 `v0.2.0-alpha`（预发布）独立于基础版本 `0.5.4`；发布附件为 `meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.0-alpha-scripts.zip`、`SHA256SUMS`。
+- `MovementStepMixin` 注册在 `src/main/resources/meteor-client-baritone.mixins.json`（`required: true`、`compatibilityLevel: JAVA_17`）；`GuiRenderer`/`GuiTheme` 增加 vanilla 文字/实体图标入口。项目发布版本 `v0.2.0-alpha`（预发布）独立于基础版本 `0.5.4`；发布附件为 `meteor-client-0.5.4-scripts.jar` 与 `meteor-client-scripts-v0.2.0-alpha-scripts.zip`。
 - `src/main/resources/assets/meteor-client/scripts/` 与仓库 `scripts/` 保持同步；`processResources` 展开 `fabric.mod.json` 版本字段；`jar` 打包 LICENSE。完整构建与发布流程见 [BUILDING.md](BUILDING.md)。
 
 ## 7. 扩展方式与限制
@@ -158,4 +158,4 @@
 - **新增参数类型**：在 `ScriptParams` 中补充类型枚举、默认值转换、范围校验与设置映射，并在语言 `ParamDecl`/`Parser` 中允许对应关键字。
 - **新增模块借用/界面**：借用通过 `ModuleBorrow` 与设置重定向实现；新界面遵循现有 `TabScreen`/`WindowScreen`/`WMultiKeybind` 结构；选择器行可用 `WEntityWithLabel` / `WItemWithLabel(vanillaFont)` / `WVanillaLabel`，需要 ID 搜索时覆盖 `LeftRightListSettingScreen.getValueId` 与 `getSearchPlaceholder`。
 - **调整步进/速度**：Step 侧需同时维护 Baritone `assumeStep`/`sprintAscends` 与 `MovementStepMixin` 的跳跃抑制条件；速度覆盖的 Baritone 限速读取 path executor 的 current/next movement，只做宿主同 tick 限速，不改变 Baritone 寻路代价与速度预测。
-- **已知限制**：种子群系仅支持 1.20.1 主世界；语言无 Java 互操作/类/闭包，`async/await` 无并发；`modules.run` 为单 tick 近似；合成仅工作台配方，容器仅支持所列类型；`walkRoute` 是近似地表 Dijkstra，非 Baritone 实际寻路；`speed` 是客户端速度覆盖（边缘/转向/升降/横偏由宿主同 tick 限速，极高 speed、连续急转或复杂地形仍可能需降速），Air Jump 为连续 burst 跳跃，严格服务端可能限制；Step 高度 >1 仅客户端跨多格能力（2/5 格实测），Baritone 只规划 1 格、普通服务器会拒绝过大 step-up（100 格被 Paper `moved too quickly` 拉回）；选择器列表/分组标题仍为英文，CJK 搜索词可过滤但搜索框输入文本可能显示空白，实体图标为实时渲染（仅可见行、无纹理缓存/GPU 基准），玩家用通用 Steve、末影龙较小偏暗、巨人复用僵尸、少数类型使用可见物品回退（无刷怪蛋）；`debug=false` 时脚本 `log.info`/`log.debug` 与宿主任务诊断不写入日志（警告/错误、Started/Stopped、错误与少量状态行保留）；AutoEat 不因打开界面暂停、也不会自动恢复手动 `#pause` 的 Baritone（无代码改动）；`os`/文件/`http` 无沙箱；部分容器/拾取行为（同 tick 连续 Shift+Click、被沙覆盖掉落物）依赖服务端与地形，脚本需校验结果并处理失败。
+- **已知限制**：种子群系仅支持 1.20.1 主世界；语言无 Java 互操作/类/闭包，`async/await` 无并发；`modules.run` 为单 tick 近似；合成仅工作台配方，容器仅支持所列类型；`walkRoute` 是近似地表 Dijkstra，非 Baritone 实际寻路；`speed` 是客户端速度覆盖（边缘/转向/升降/横偏由宿主同 tick 限速，极高 speed、连续急转或复杂地形仍可能需降速），Air Jump 为连续 burst 跳跃，严格服务端可能限制；Step 高度 >1 仅客户端跨多格能力（2/5 格实测），Baritone 只规划 1 格、普通服务器会拒绝过大 step-up（100 格被 Paper `moved too quickly` 拉回）；选择器列表/分组标题仍为英文，CJK 搜索词可过滤但搜索框输入文本可能显示空白，实体图标为实时渲染（仅可见行、无纹理缓存/GPU 基准），玩家用通用 Steve、末影龙较小偏暗、巨人复用僵尸、少数类型使用可见物品回退（无刷怪蛋）；`debug=false` 时脚本 `log.info`/`log.debug` 与宿主任务诊断不写入日志（警告/错误、Started/Stopped、错误与少量状态行保留）；`os`/文件/`http` 无沙箱；部分容器/拾取行为（同 tick 连续 Shift+Click、被沙覆盖掉落物）依赖服务端与地形，脚本需校验结果并处理失败。

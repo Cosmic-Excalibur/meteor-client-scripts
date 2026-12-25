@@ -4,7 +4,7 @@
 
 ## [v0.2.0-alpha] - 2026-12-25
 
-**第二个公开 alpha 版本（预发布）。** 基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），在 `v0.1.0-alpha` 基础上改进方块/实体选择器、Baritone 步进与自定义速度的边缘处理，并精简默认日志输出。发布附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.0-alpha-scripts.zip`、`SHA256SUMS`。
+**第二个公开 alpha 版本（预发布）。** 基于 Meteor Client 0.5.4（Minecraft 1.20.1 / Fabric），在 `v0.1.0-alpha` 基础上改进方块/实体选择器、Baritone 步进与自定义速度的边缘处理，并精简默认日志输出。
 
 ### 选择器与搜索
 
@@ -28,14 +28,6 @@
 - `debug=true` 时恢复详细脚本与宿主日志；未声明 `debug` 参数的脚本只产生警告/错误与生命周期日志。
 - 内置脚本 `debug` 参数说明、[docs/SCRIPT_API.md](docs/SCRIPT_API.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md) 已同步更新；开启 `debug=true` 后日志可能包含种子与坐标，分享前请脱敏。
 
-### AutoEat 行为说明（无代码改动）
-
-- AutoEat 不会因为打开物品栏、聊天栏、Meteor 菜单或多人暂停菜单而暂停，测试中均继续进食至完成（食物恢复、槽位恢复）。
-- Baritone 已用 `#pause` 暂停时，AutoEat 仍会吃完，并保持 Baritone 暂停（不会自动恢复）。
-- 有脚本运行时 AutoEat 进食会暂停 Baritone 与脚本（`Scripts paused (Baritone paused)`），吃完后恢复；即使物品栏打开也正常吃完并恢复脚本，未出现死锁。
-- 单人游戏中暂停游戏会冻结集成服务端/世界，进食随世界一起暂停、取消暂停后继续（未单独做端到端验证；AutoEat 没有显式界面/暂停检测）。
-- 继续建议保持 `pause-baritone` 开启；行为细节与 FAQ 见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
-
 ### 内置脚本
 
 - `desert_sand_collector.mcs` **v3.1**：30 个参数（新增 `useStep`），保留 v3.0 的种子沙漠区域搜索、最近沙簇优先、流水线批量挖掘与脚下竖井、耐久阈值/最坏情况安全分块、备用铲切换、步行/Air Jump 拾取、向下挖沙/邻位重试、容器卸货校验、防洞穴与流体安全、正常游走无超时/卡住纠正、AutoEat/Baritone 协同等；新增 Step 协同与 1 格抬升不主动 Air Jump、速度感知的 Baritone 边缘限速、`debug` 详细日志开关。
@@ -54,13 +46,11 @@
 - Step：Baritone 寻路只规划 1 格上升；高度 >1 仅具备客户端跨多格能力（2/5 格实测），普通服务器会限制较大 step-up（100 格会被 Paper `moved too quickly` 拉回），不要依赖；`useStep=true` 默认会借用 Step，不想脚本启用且 Meteor Step 未开启时需设 `useStep=false`；脚本仅在约 1 格抬升时抑制主动 Air Jump，≥1.5 格高柱仍用 Air Jump。
 - 速度限速：只在宿主同 tick 按当前/下一移动、转向、高度变化与横偏限速，不改变 Baritone 的寻路代价、落地预测或格级几何；极高 speed、连续急转或复杂地形仍可能需要降低 speed；未重跑长距离自然沙漠全流程。
 - 日志：`debug=false` 时详细进度/任务诊断不可见；开启 `debug=true` 后日志可能包含世界种子、坐标等敏感信息。
-- AutoEat：打开界面不会暂停 AutoEat；Baritone 已被 `#pause` 时 AutoEat 吃完不会自动恢复；单人暂停场景未单独验证；本次未修改 AutoEat 代码。
-- 本次验证集中于选择器、Step/速度限速、日志与 AutoEat 行为；未逐一重跑所有旧场景。`v0.1.0-alpha` 的已知限制（种子沙漠图、地表 Dijkstra 近似、`minDurability`、被沙覆盖掉落物、`speed`/Air Jump 服务端限制、容器同 tick Shift+Click、刷线机等待水冲走无超时、合成/容器范围、`os`/`http` 无沙箱、`async/await` 无并发等）仍然适用，详见下方 `v0.1.0-alpha` 条目与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+- 本次验证集中于选择器、Step/速度限速与日志；未逐一重跑所有旧场景。`v0.1.0-alpha` 的已知限制（种子沙漠图、地表 Dijkstra 近似、`minDurability`、被沙覆盖掉落物、`speed`/Air Jump 服务端限制、容器同 tick Shift+Click、刷线机等待水冲走无超时、合成/容器范围、`os`/`http` 无沙箱、`async/await` 无并发等）仍然适用，详见下方 `v0.1.0-alpha` 条目与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
 
 ### 获取
 
 - 发布页：[GitHub Releases — v0.2.0-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.0-alpha)（预发布）
-- 发布附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.0-alpha-scripts.zip`、`SHA256SUMS`
 - 安装说明、脚本配置与已知问题见 [README.md](README.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
 
 ## [v0.1.0-alpha] - 2026-12-25
@@ -124,7 +114,6 @@
 - `async` / `await` 仅为可读性标记，脚本没有真正的并发；`modules.run` 仅执行一次 tick 级逻辑。
 - 这是首个 alpha 版本，API、脚本行为与文档可能变化；不提供任何担保，请先在单人环境验证并备份。
 
-### 获取
+### 历史说明
 
-- 发布页：[GitHub Releases — v0.1.0-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.1.0-alpha)
-- 安装说明、脚本配置与已知问题见 [README.md](README.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+- `v0.1.0-alpha` 是首个公开 alpha 版本；该版本的 GitHub Release 已撤下，源码历史保留在标签 `v0.1.0-alpha` 与仓库历史中。安装说明、脚本配置与已知问题见 [README.md](README.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。

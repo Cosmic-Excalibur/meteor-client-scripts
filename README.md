@@ -26,7 +26,7 @@
 
 ## 当前版本：v0.2.0-alpha
 
-`v0.2.0-alpha` 是 `v0.1.0-alpha` 之后的**第二个公开 alpha 版本（预发布）**，包含自 `v0.1.0-alpha` 以来的全部修复与改进：方块/实体选择器的 Minecraft 字体、真实实体模型图标与“名称或 ID”搜索，Step 与 Baritone 步进协同，速度感知的 Baritone 边缘处理，以及默认日志精简；`AutoEat` 行为说明与已知限制一并更新。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+`v0.2.0-alpha` 是 `v0.1.0-alpha` 之后的**第二个公开 alpha 版本（预发布）**，包含自 `v0.1.0-alpha` 以来的全部修复与改进：方块/实体选择器的 Minecraft 字体、真实实体模型图标与“名称或 ID”搜索，Step 与 Baritone 步进协同，速度感知的 Baritone 边缘处理，以及默认日志精简。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 | 交付物 | 说明 |
 |---|---|
@@ -61,7 +61,7 @@
 - **Step 与 Baritone 行走**：`desert_sand_collector` v3.1 新增 `useStep`（默认 true）。Meteor Step 已激活时始终视为启用并沿用其设置；否则脚本运行期间借用 Step（高度 1.0）以让 Baritone 直接走上 1 格完整方块而不跳。脚本在 1 格抬升时跳过主动 Air Jump；高沙柱仍用 Air Jump。Step 高度 >1 仅客户端可跨多格（2/5 格实测），Baritone 只规划 1 格，普通服务器会拒绝过高步进。
 - **速度与 Baritone 边缘**：`ScriptSpeedControl` 增加同 tick 路径感知限速，在转向、变高度、下降/下落、跑酷/立柱前提前降速（Step 上升 8.0、跳跃上升/下降/转向 5.6、特殊移动 4.5；横偏 >0.40 格限 5.6）；开放直行保持请求速度且绝不超过请求。原有近目标减速/振荡回退保留；仍建议保守速度。
 - **日志与调试**：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动/速度、挖掘阶段、选铲等）不写入客户端日志；`log.warn`/`log.error`、启动/校验与运行时错误、脚本 `Started`/`Stopped`、Baritone 暂停/恢复/`#stop` 与脚本目录行仍会记录。`debug=true` 时恢复详细日志；无 `debug` 参数的脚本只产生警告/错误与生命周期日志。
-- **AutoEat 协同与行为**：`pause-baritone` 保持开启时，只要有脚本在运行（含静止挖矿），AutoEat 进食会暂停 Baritone 与脚本，结束后恢复，即使打开物品栏也如此（无死锁）。AutoEat 本身不会因打开物品栏、聊天栏、Meteor 菜单或多人暂停菜单而暂停，会继续吃完；若 Baritone 已被 `#pause` 暂停，AutoEat 吃完后不会自动恢复。单人暂停会冻结世界，进食随世界一起暂停。详见[用户指南 FAQ](docs/USER_GUIDE.md#6-常见问题)。
+- **AutoEat 协同**：保持 `auto-eat` 的 `pause-baritone` 开启（默认）；只要有脚本在运行（含静止挖矿），AutoEat 进食会暂停 Baritone 与脚本，结束后恢复，避免切槽冲突。
 
 ### 宿主 API
 
@@ -258,8 +258,7 @@ build/libs/meteor-client-0.5.4-scripts.jar
 - **发布渠道**：[GitHub Releases — v0.2.0-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.0-alpha)
 - **Release 附件**：
   - `meteor-client-0.5.4-scripts.jar` —— 可直接放入 `.minecraft/mods/` 的客户端模组；
-  - `meteor-client-scripts-v0.2.0-alpha-scripts.zip` —— 脚本包（`scripts/` 目录，含 `libs/common.mcs`），与 jar 内置脚本一致，便于单独取用、审阅或升级内置脚本；
-  - `SHA256SUMS` —— 上述附件的 SHA-256 校验值。
+  - `meteor-client-scripts-v0.2.0-alpha-scripts.zip` —— 脚本包（`scripts/` 目录，含 `libs/common.mcs`），与 jar 内置脚本一致，便于单独取用、审阅或升级内置脚本。
 - **源码**：完整修改版 Meteor Client 源码随仓库提供（GPL-3.0）；构建说明见 [docs/BUILDING.md](docs/BUILDING.md)。
 
 ### 从 v0.1.0-alpha 升级
