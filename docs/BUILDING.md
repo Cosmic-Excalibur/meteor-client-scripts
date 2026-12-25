@@ -100,7 +100,7 @@ diff -r scripts src/main/resources/assets/meteor-client/scripts
 
 1. **版本与元数据**：发布标签为 `v0.2.0-alpha`（预发布；与 README/CHANGELOG 一致）；jar 基础版本保持 `0.5.4`（`gradle.properties` 的 `mod_version`），mod id 为 `meteor-client`；作者元数据为 `Astrageldon114`；脚本自身版本（`desert_sand_collector` 3.1、30 个参数，其余 1.0）与脚本元数据一致。
 2. **文档**：更新 `CHANGELOG.md`（`v0.2.0-alpha` 版本、日期、变更、升级说明与已知限制，保留 `v0.1.0-alpha` 历史）、`README.md`（当前版本、安装/升级、发布链接与附件名）、`NOTICE.md`（修改说明与脚本版本）；核对 `docs/` 下 USER_GUIDE、SCRIPT_API、ARCHITECTURE、BUILDING 与当前源码一致（选择器/搜索、Step/Baritone、速度限速、日志门控、`player.stepHeight`）。
-3. **清理与脱敏**：确认脚本/文档/示例中不含私人服务器地址、端口、种子、坐标、账号、API key、内部路径、轮次标签、测试日志或其他本地环境信息；默认种子/坐标保持占位值（`worldSeed = "0"`、`depositPos = [0, 64, 0]`，`loot_collector` 的 `pos1`/`pos2`、`string_duper_repair` 的 `pos1`/`pos2` 同）；公开文档不提交截图或测试产物；公开文档与 Release 只写产品/用法/变更，不包含仅属于对话的调查内容，也不发布校验值文件。
+3. **清理与脱敏**：确认脚本/文档/示例中不含私人服务器地址、端口、种子、坐标、账号、API key、内部路径、轮次标签、测试日志或其他本地环境信息；默认种子/坐标保持占位值（`worldSeed = "0"`、`depositPos = [0, 64, 0]`，`loot_collector` 的 `pos1`/`pos2`、`string_duper_repair` 的 `pos1`/`pos2` 同）；公开文档不提交截图或测试产物；公开文档与 Release 只写产品/用法/变更，不包含内部调查/测试记录，也不发布校验值文件。
 4. **脚本同步**：`diff -r scripts src/main/resources/assets/meteor-client/scripts` 无差异；`scripts/` 可直接打包为脚本包。
 5. **构建与自测**：在 JDK 17 下执行 `./gradlew clean build`；运行 §3 的 `LangSelfTest` 并确认 50/50 通过；确认 `build/libs/meteor-client-0.5.4-scripts.jar` 命名、内容（含 `ScriptLog`、`EntityIcons`/`EntityIconRenderer`、`MovementStepMixin`、`player.stepHeight`、`Utils.searchId` 与 v3.1 脚本）与 `fabric.mod.json` 正确。
 6. **打标签与打包脚本**：从干净的发布提交创建附注标签（如 `git tag -a v0.2.0-alpha -m "v0.2.0-alpha"`）并推送；打包脚本：
