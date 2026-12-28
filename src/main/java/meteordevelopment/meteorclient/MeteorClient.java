@@ -19,6 +19,7 @@ import meteordevelopment.meteorclient.systems.config.Config;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.misc.DiscordPresence;
+import meteordevelopment.meteorclient.traversal.TraversalController;
 import meteordevelopment.meteorclient.utils.PostInit;
 import meteordevelopment.meteorclient.utils.PreInit;
 import meteordevelopment.meteorclient.utils.ReflectInit;
@@ -122,6 +123,9 @@ public class MeteorClient implements ClientModInitializer {
 
         // Initialise addons
         AddonManager.ADDONS.forEach(MeteorAddon::onInitialize);
+
+        // High-speed Baritone traversal controller (route execution for custom goals).
+        TraversalController.get().init();
 
         // Sort modules after addons have added their own
         Modules.get().sortModules();

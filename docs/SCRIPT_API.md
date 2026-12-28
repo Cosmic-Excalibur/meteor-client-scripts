@@ -1,10 +1,9 @@
 # MCScript 脚本 API 参考
 
-> 适用版本：Meteor Client Scripts `v0.2.1-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；作者 Astrageldon114；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
+> 适用版本：Meteor Client Scripts `v0.2.2-alpha`（基于 Meteor Client 0.5.4 / Minecraft 1.20.1 / Fabric；仓库 [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)）。
 >
 > 本文档描述 MCScript 脚本可调用的宿主 API、参数与执行约定。语言语法、类型、控制流、内建函数与参数声明见 [USER_GUIDE.md](USER_GUIDE.md)；实现结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 >
-> **版本说明**：`v0.2.1-alpha` 的宿主脚本 API 未变；附带脚本 `desert_sand_collector.mcs` 为 **v3.2**（30 个参数，无新增）。脚本随仓库 `scripts/` 与发布脚本包分发，不内嵌于 jar；v3.2 的卸货返回与中断续拾行为见 [USER_GUIDE.md](USER_GUIDE.md) §4.3.6。
 
 ## 1. 执行模型与通用约定
 
@@ -18,19 +17,19 @@
 ### 1.2 暂停语义
 
 - 所有运行中脚本服从 Baritone 暂停状态：`#pause`（`#p`、`#paws`）或来自 AutoEat/AutoGap 的 `pause-baritone`、宏、Baritone `chatControl` 等其他来源的暂停都会生效；`#resume`（`#r`、`#unpause`、`#unpaws`）恢复。
-- 暂停期间：`sleep`、`sleepMillis`、宿主调用与客户端 tick 任务阻塞/冻结；`world.mine`、`world.mineBatch`、`moveTo`/`moveToXZ`、`airJumpTo`/`airJumpPickup` 的超时**不计暂停 tick**；客户端状态修改延后到恢复后执行。Baritone 路径随 Baritone 暂停；`walkTo` 与 Air Jump 任务暂停时停止水平运动并清除速度覆盖/空速，恢复后继续；移动结束/取消时清除速度覆盖。
+- 暂停期间：`sleep`、`sleepMillis`、宿主调用与客户端 tick 任务阻塞/冻结；`world.mine`、`world.mineBatch`、`moveTo`/`moveToXZ`、`airJumpTo`/`airJumpPickup` 的超时**不计暂停 tick**；客户端状态修改延后到恢复后执行。Baritone 路径（含 traversal 控制）随 Baritone 暂停；`walkTo` 与 Air Jump 任务暂停时停止水平运动并清除速度覆盖/空速，恢复后继续；移动结束/取消时清除速度覆盖与 traversal 控制。
 - 取消/停止清理不受暂停影响，会立即在客户端线程执行；`#stop`/`#cancel` 可随时停止被暂停的脚本。
 - 有脚本运行时，AutoEat 进食会暂停 Baritone 与脚本（`Scripts paused (Baritone paused)`）并在吃完后恢复，因此脚本不会与进食争抢主手槽位；脚本也会等待物品使用结束再切铲。
 
 ### 1.3 激活、结束、错误与取消
 
 - 脚本按顺序执行**顶层语句**（顶层函数不会自动调用；惯例是定义 `function main()` 并在脚本末尾调用 `main();`）；顶层执行完毕：模块自动取消激活；用 `chat.info(...)` 等报告结果。
-- 运行时错误、`fail(msg)`、未捕获异常：聊天栏显示 `[脚本标题] 错误消息 + 调用栈`，同时**始终写入日志**（即使 `debug=false`），模块自动取消激活；客户端不会崩溃。启动/参数校验错误同样始终写入日志并显示在聊天栏。
+- 运行时错误、`fail(msg)`、未捕获异常：聊天栏显示 `[脚本标题] 错误消息 + 调用栈`，同时**始终写入日志**（即使 `debug=false`），模块自动取消激活；客户端不会崩溃。启动/参数检查错误同样始终写入日志并显示在聊天栏。
 - 日志门控：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断不写入日志；`log.warn`/`log.error`、启动/停止、错误与少量状态行仍会记录（详见 §10.3）。
 - `self.disable()`/`self.stop()`：安静停止（不显示错误），后续语句不执行，`finally` 仍会执行。
 - 死亡：客户端 tick 检测到玩家死亡后，以 `Player died.` 中止脚本并取消激活；断线/退出世界时所有脚本停止、借用模块全部解除、客户端 tick 任务清空。
 - 手动停用（再次左键模块、取消 Active、Scripts 页 Disable/Remove）：线程取消、等待唤醒，不显示错误。
-- 以上所有结束路径都会取消当前移动（Baritone 路径、`walkTo` 任务、速度覆盖、强制按键/移动输入、疾跑、水平速度、当前方块破坏），恢复 Baritone 的 `allowBreak`/`allowPlace`/`allowParkourPlace`，并解除本脚本借用的模块。
+- 以上所有结束路径都会取消当前移动（Baritone 路径与 traversal/后备跟随控制、`walkTo` 任务、速度覆盖、强制按键/移动输入、疾跑、水平速度、当前方块破坏），恢复 Baritone 的 `allowBreak`/`allowPlace`/`allowParkourPlace` 以及 traversal 临时应用的 `allowParkour`/`allowParkourAscend`/`maxFallHeightNoWater`，并解除本脚本借用的模块。
 
 ### 1.4 位置、向量与值
 
@@ -56,7 +55,7 @@
 
 ### 1.6 导入其他脚本（`import`）
 
-- 顶层独立行：`import "libs/common.mcs";`（路径相对脚本根目录，缺省按 `.mcs` 处理，末尾分号可省略）。共享库放在 `scripts/libs/`；Scripts 页面只扫描脚本根目录这一层的 `.mcs`，`libs/` 不会列为脚本模块。脚本与 `libs/` 不内嵌于 jar，随仓库 `scripts/` 与发布脚本包分发；首次使用需复制脚本包到脚本目录后 Refresh → Import Selected（启动只创建缺失的脚本目录，不自动安装脚本或 `libs/`）。
+- 顶层独立行：`import "libs/common.mcs";`（路径相对脚本根目录，缺省按 `.mcs` 处理，末尾分号可省略）。共享库放在 `scripts/libs/`；Scripts 页面只扫描脚本根目录这一层的 `.mcs`，`libs/` 不会列为脚本模块。脚本与 `libs/` 随仓库 `scripts/` 与发布脚本包分发，复制到脚本目录后 Refresh → Import Selected。
 - 同一库只展开一次；循环导入、缺失文件、越界路径（`../`）报错；库内不允许 `script` 元数据块或 `param` 声明。
 - 库内容在 import 位置内联，与主脚本处于同一全局作用域（无命名空间）；跨文件重复函数名报错；库语法/运行错误映射回原库文件名与行号（如 `at boom() libs/rt.mcs:3:5`）。修改主脚本或库文件后，在 Scripts 页点击 **Refresh** 重新加载（运行中的脚本会重启）；已导入脚本的参数设置保留。
 
@@ -64,18 +63,18 @@
 
 | 命令（别名） | 行为 |
 |---|---|
-| `#stop` / `#cancel`（`#c`） | 停止全部运行中脚本：正常停用模块、清理移动与破坏、关闭脚本打开的界面；聊天提示 `Stopped N running script(s) (Baritone #stop).` |
+| `#stop` / `#cancel`（`#c`） | 停止全部运行中脚本：正常停用模块、清理移动/破坏/traversal 控制、关闭脚本打开的界面；聊天提示 `Stopped N running script(s) (Baritone #stop).` |
 | `#pause`（`#p`、`#paws`） | 暂停全部运行中脚本；聊天提示 `Scripts paused (Baritone paused).` |
 | `#resume`（`#r`、`#unpause`、`#unpaws`） | 恢复全部脚本；聊天提示 `Scripts resumed (Baritone resumed).` |
 
-- 暂停状态每个客户端 tick 从 Baritone 暂停进程读取，因此 AutoEat/AutoGap 的 `pause-baritone`、宏或 `chatControl` 引起的暂停同样生效；`#stop`/`#cancel` 由聊天监听处理。若只想让脚本停在当前阶段而不停用模块，请用 `#pause`。
+- 暂停状态每个客户端 tick 从 Baritone 暂停进程读取，因此 AutoEat/AutoGap 的 `pause-baritone`、宏或 `chatControl` 引起的暂停同样生效；`#stop`/`#cancel` 由聊天监听处理。手动 `#goto` 的 traversal/后备跟随执行在移动、下落与特殊移动中都能被 `#stop`/`#cancel` 立即取消。若只想让脚本停在当前阶段而不停用模块，请用 `#pause`。
 
 ## 2. 全局对象与函数
 
 | 名称 | 说明 |
 |---|---|
 | `world` | 世界状态、方块/区块/实体/掉落物查询、种子群系、交互与挖掘（§4） |
-| `player` | 玩家状态、视角、移动与 Air Jump（§5） |
+| `player` | 玩家状态、视角、移动、traversal、速度与 Air Jump（§5） |
 | `inv` | 玩家物品栏（§6） |
 | `container` | 打开并操作箱子、木桶、潜影盒、漏斗、发射器、投掷器与驴/马/羊驼箱（§7） |
 | `craft` | 合成（§8） |
@@ -133,7 +132,7 @@
 | `world.desertRegion(pos, seed, opts?)` | map | 以 `pos` 所在粗网格为中心，对种子沙漠图做连通区域 BFS |
 
 - **采样高度**：地表群系请使用 `y=256` 或 `y=316`，不要用 `y=64`（高地势下方可能落入地下群系）。`seedBiome`/`isDesert` 使用传入 `pos` 的 Y；`desertRegion` 使用 `opts.y`（默认 256）。
-- `desertRegion` 的 `opts`：`cellSize` 默认 32（8..256）、`connectDistance` 默认 64（0..1024）、`maxCells` 默认 4000（1..20000）、`y` 默认 256。返回 `{ key, seed, cellSize, connectDistance, y, minGx, maxGx, minGz, maxGz, minX, maxX, minZ, maxZ, cells, truncated }`：`minX = minGx*cellSize`、`maxX = (maxGx+1)*cellSize`（Z 同理），`cells` 为 `[[gx,gz], ...]` 升序，达到 `maxCells` 时 `truncated=true`；附近找不到沙漠时报错。使用前应显式校验（例如比较 `world.biome(pos)` 与 `world.isDesert([pos.x, desertY, pos.z], seed)`）再查询。
+- `desertRegion` 的 `opts`：`cellSize` 默认 32（8..256）、`connectDistance` 默认 64（0..1024）、`maxCells` 默认 4000（1..20000）、`y` 默认 256。返回 `{ key, seed, cellSize, connectDistance, y, minGx, maxGx, minGz, maxGz, minX, maxX, minZ, maxZ, cells, truncated }`：`minX = minGx*cellSize`、`maxX = (maxGx+1)*cellSize`（Z 同理），`cells` 为 `[[gx,gz], ...]` 升序，达到 `maxCells` 时 `truncated=true`；附近找不到沙漠时报错。使用前应显式检查（例如比较 `world.biome(pos)` 与 `world.isDesert([pos.x, desertY, pos.z], seed)`）再查询。
 
 ### 4.4 搜索、分析与掉落物
 
@@ -176,9 +175,10 @@
 
 - **潜行自动管理**：`useBlock`/`useOn`、`container.openBlock`、`craft` 打开工作台时临时取消潜行；`placeBlock`、`container.open(entity)`（驴/马/羊驼）、`world.interactEntity(..., {sneak:true})` 临时潜行；操作后恢复玩家原来的潜行状态。需要持续潜行时用 `player.sneak(true/false)`（不受自动恢复影响）。
 - **工具约束（`mine`/`mineBatch`）**：只有提供 `opts.toolIds`（字符串或非空物品 ID 列表）时才启用工具约束；省略 `toolIds` 时 `toolEfficiency`/`toolMinDurability` 不生效。`opts.toolEfficiency` 为最低 Efficiency 等级 0..10（默认 0 = 不检查）；`opts.toolMinDurability` 为耐久阈值 0..10000（默认 1；0 = 不检查耐久）。启用时主手须匹配 `toolIds`、Efficiency ≥ `toolEfficiency`，且剩余耐久 **≥** 阈值：
-  - 剩余 `>=` 阈值时**可以开始**下一块（包括把耐久从 `M` 挖到 `M-1` 的“越线块”）；剩余 `<` 阈值时不会开始任何新块，因此实际耐久最低只会到 `toolMinDurability - 1`（阈值 5 可挖到剩 4；默认阈值 1 允许从余 1 挖到 0，工具可在该块损坏）。
+  - 剩余耐久 `>=` 阈值时**可以开始**下一块（包括把耐久从阈值挖到“阈值 - 1”的最后一块）；剩余 `<` 阈值时不会开始任何新块，因此实际耐久最低只会到 `toolMinDurability - 1`。例如把阈值设为 5 时，耐久剩 5 还能再挖一块，挖到剩 4 后停止；默认阈值 1 时可以从余 1 挖到 0，工具可能在该块损坏。
+  - **宿主侧每调用预算与逐块复核**：`world.mineBatch` 在每块开始前重新检查主手是否匹配，并以调用开始时主手剩余耐久按最坏情况（每块最多损失 1 点）计算本次调用可启动的块数上限 `剩余耐久 - (toolMinDurability - 1)`；达到上限或工具失配即取消当前破坏并结束，返回 `toolLost=true`、`remaining`（当前块 + 未处理块数，不计 `failed`）。`world.mine` 在开始前与挖掘途中检查主手与阈值。脚本应重新选工具并只重试剩余方块；`desert_sand_collector` 进一步按子批分块并在子批间等待耐久同步。
   - `world.mine` 开始前或途中失配时取消破坏并抛 `Refusing to mine <pos>: required tool is not in the main hand.` / `... required tool is no longer in the main hand.`。
-  - `world.mineBatch` 每 tick/每块开始前检查主手；失配立即取消当前破坏并结束，返回 `toolLost=true`、`remaining`（当前块 + 未处理块数，不计 `failed`）。脚本应重新选工具并只重试剩余方块。
+  - 工具约束只在主手检查；即使 `toolLost=true` 也不代表铲子已损坏，可能是耐久预算耗尽或主手被切换。
 - **流体安全（`isSafeToMine`/`mine`/`mineBatch`）**：满足任一条件即不安全——目标 3×3×3 邻域内存在流体（不含自身）；连续沙柱中某块不安全时其下方所有块都不安全；沙段上方仅隔空气/可替换方块（最多 8 格）存在流体。`mine` 会取消破坏并抛 `Refusing to mine <pos>: removing it could release an adjacent fluid.`；`mineBatch` 跳过并计入 `unsafe`/`unsafePositions`；`surfaceSand`/`reachableSand` 已剔除不安全块。
 - **TOCTTOU**：所有交互都是“检查 → 发送 → 返回”，网络延迟后服务端仍可能改变结果。操作后应重新读取状态验证（如 `world.block(pos)`、`block.prop("powered")`、`inv.count(...)`），重试时基于当前状态。原版没有可直接设置拉杆 `powered` 的交互，应采用“读取 → 判断 → 切换 → 重新读取验证”的模式。
 
@@ -199,10 +199,15 @@
 | `player.jump()` | 跳跃一次；**空中也可调用**（与 Meteor Air Jump 相同物理，可用于续跳/爬升） |
 | `player.sneak(on)` / `player.sprint(on)` / `player.swing()` | 切换潜行/疾跑并同步输入与服务端按键包 / 挥手动画 |
 
-### 5.3 移动（Baritone）与短距直走
+### 5.3 移动（Baritone / traversal）与跳跃
 
-- 移动基于 Baritone；移动期间临时关闭 `allowBreak`、`allowPlace`、`allowParkourPlace`，结束/超时/取消/失败时恢复并取消路径。返回 `true` 后仍建议检查 `distanceTo`/`inReach`。
-- **移动清理**：脚本无论以何种方式结束（正常完成、`self.disable()`、出错/`fail`、死亡、断线、手动停用），都会立即取消当前移动并恢复 Baritone 设置；`player.stopMoving()` 只停止移动，不退出脚本。
+#### 5.3.1 通用约定与速度来源
+
+- 移动基于 Baritone；`moveTo`/`moveToXZ` 期间临时关闭 `allowBreak`、`allowPlace`、`allowParkourPlace`，结束/超时/取消/失败时恢复并取消路径。`walkTo` 与 Air Jump 为独立的客户端 tick 任务。
+- **脚本速度与 traversal**：`moveTo`/`moveToXZ` 传入 `opts.speed > 0` 时，宿主把它作为脚本速度来源。若用户启用了 Meteor `Speed` 模块，则始终以用户 Speed 为准；其中 Speed 为 **Vanilla** 且关闭 `only-on-ground` 时，traversal 以限流方式按用户 Speed 跟随 Baritone 路线（同方向缩小 Speed 的水平向量，不修改 Speed 设置或垂直物理）；Speed 为其他模式（如 Strafe、only-on-ground 开启）时由后备的速度感知顺序跟随器执行。用户未启用 Speed 时，traversal 直接按脚本 `speed` 驱动水平速度（`0..30` 方块/秒），垂直跳跃/下落仍为原版物理。无速度来源时使用 Baritone 原生执行器。
+- **traversal 接入范围**：只处理 Baritone 自定义目标路径（`moveTo`/`moveToXZ` 的 `GoalNear`/`GoalNearXZ` 以及 `#goto`/`#goal` 等）。`GoalNear`/`GoalNearXZ` 不会触发仅针对 `GoalBlock` 的合成坑跳跃回退；跑酷与 Air-Jump 回退由脚本层处理。
+- **traversal 执行**：关键节点、转弯、起跳/落地与方块目标精确到方块中心/边缘；到达判定遵循 Baritone 目标语义（方块目标需在目标块上且在地面成立；范围目标按范围判定）；跑酷使用速度感知跳跃弧线 + 空中转向/刹车；下落/下降空中转向落点；破坏/放置/Pillar/Downward 委托 Baritone；水/PILLAR/滑翔/攀爬/载具让回 Baritone；击退/传送/偏离/振荡从当前位置有界重规划；`allowParkour`/`allowParkourAscend`/`maxFallHeightNoWater` 仅在控制期间应用并在所有退出路径恢复。玩家支撑几何按 0.6 宽碰撞箱：站立支撑范围 `-0.3..+1.3`（中心 ±0.8），严格 AABB 重叠才算支撑，落点余量 0.8，空中飞越后不回头瞄准，起跳使用真实支撑边缘。
+- **移动清理**：脚本无论以何种方式结束（正常完成、`self.disable()`、出错/`fail`、死亡、断线、手动停用），都会立即取消当前移动、traversal/后备控制、速度覆盖并恢复 Baritone 设置；`player.stopMoving()` 只停止移动，不退出脚本。
 
 | 调用 | 说明 |
 |---|---|
@@ -212,7 +217,7 @@
 | `player.airJumpTo(target, opts?)`（别名 `jumpTo`） | Air Jump 爬升/移动，返回 bool；见下 |
 | `player.airJumpPickup(target, opts?)`（别名 `pickupJump`） | 直线 Air Jump 飞向掉落物方块中心并落地，返回 bool；见下 |
 | `player.moveTo` / `moveToXZ` / `walkTo` | 开始前若玩家已在 `underground`/`cave` 中，默认拒绝启动并返回 false；移动途中进入任一状态立即中止并返回 false |
-| `player.stopMoving()` | 停止移动：取消 Baritone 路径与 `walkTo` 任务、清除速度覆盖、清空强制按键/移动输入、停止疾跑、水平速度归零、取消方块破坏；返回 null |
+| `player.stopMoving()` | 停止移动：取消 Baritone 路径与 traversal/后备控制、`walkTo` 任务、清除速度覆盖、清空强制按键/移动输入、停止疾跑、水平速度归零、取消方块破坏；返回 null |
 
 **`moveTo` / `moveToXZ` 的 `opts`**
 
@@ -220,30 +225,36 @@
 |---|---|---|
 | `stopOnReachableSand` | 关闭 | 数字 `0.1..8`（`true` 等价 4.5，`false`/0 关闭）。寻路途中一旦有可采地表沙进入该距离，立即停止路径并返回 `true` |
 | `stallTicks` | 0 | 0..600；`>0` 时若连续该 tick 数位移 `< 0.3` 格则提前中止并返回 false（从移动开始即计时，原地不动也会触发） |
-| `speed` | 0 | 0..20 方块/秒，0 = 关闭。经脚本速度覆盖（类似 Meteor Speed 的 Vanilla 模式）缩放 Baritone 的水平速度；宿主在同一 tick 内按当前/下一 Baritone 移动做路径感知限速：跑酷/立柱/下落 ≤4.5，下降/转向/跳跃上升 ≤5.6，Step 上升 ≤8.0；偏离当前移动线 >0.40 格时 ≤5.6；开放直行保持请求速度且绝不超过请求值；接近目标 3.5 格内自动降速；持续无净进展时先撤掉覆盖并跳一次，仍无进展才中止；用户自行启用 Meteor `Speed` 模块时以用户模块为准。移动结束/超时/失败/取消时清除覆盖；暂停期间路径冻结，恢复后继续 |
+| `speed` | 0 | **0..30 方块/秒**，0 = 关闭；越界报 `speed must be 0..30 blocks/second (0 = off)`。由 traversal 执行（用户 Speed 优先；用户未启用 Speed 时按脚本速度直接驱动；其他 Speed 模式使用后备跟随器），细节见 §5.3.1。短距 `walkTo` 与 Air-Jump 的 `speed`/`speedBps` 仍限制 `0..20` |
 | `allowUnderground` | false | bool；默认拒绝在洞穴/地下启动，进入即中止。设为 `true` 仅用于脱困/出口步行（可从洞穴内启动并走出） |
 
-- 移动结束条件：进入目标、达到时限、`stallTicks` 触发、连续 20 tick Baritone 无活动，或进入洞穴/地下（未允许时）。`timeoutTicks <= 0` 不设时间上限；暂停期间冻结，超时按实际活动 tick 计算（扣除暂停 tick）。
-- 自定义 `speed` 的路径感知限速（`moveTo`/`moveToXZ` 的 Baritone 模式）只做宿主同 tick 限速，不改变 Baritone 的寻路代价、落地预测或格级几何；极高 speed、连续急转或复杂地形仍可能需要降低设置。原有近目标减速与振荡恢复（恢复条件为离开卡点 ≥1.5 格且 ≥8 tick）保留；`walkTo` 直走不使用 Baritone 路径限速，仍按距离自适应减速与振荡保护。
+- **结束条件**：进入目标（`goal.isInGoal`；traversal 下对方块目标还要求在地面上满足）、达到时限、`stallTicks` 触发、连续 20 tick Baritone 无活动、连续一段窗口内无净进展（相对锚点净位移 <1.2 格；速度不会被修改或关闭，而是结束本次移动供调用方回退），或进入洞穴/地下（未允许时）。`timeoutTicks <= 0` 不设时间上限；暂停期间冻结，超时按实际活动 tick 计算（扣除暂停 tick）。
+- 脚本速度由 traversal 按实际速度执行路线与刹车，不通过修改或关闭用户 Speed 来适应边缘；无法安全执行时会有界失败并返回 false。`walkTo` 直走不使用 traversal，仍按距离自适应减速与振荡保护。
+- 返回 `true` 后仍建议检查 `distanceTo`/`inReach`，尤其是在 `range > 0` 或目标附近地形复杂时。
 
 **`walkTo(target, opts?)`**
 
-- `opts`：`range` 默认 0.6（0..8）、`timeoutTicks` 默认 80（1..600）、`speed` 默认 0（0..20 方块/秒；0 → 5.6，即原版疾跑速度）、`jump` 默认 true、`stallTicks` 默认 20（0..100；0 关闭）。
+- `opts`：`range` 默认 0.6（0..8）、`timeoutTicks` 默认 80（1..600）、`speed` 默认 0（**0..20 方块/秒**；0 → 5.6，即原版疾跑速度）、`jump` 默认 true、`stallTicks` 默认 20（0..100；0 关闭）。
 - 开始前先取消 Baritone 移动；由客户端 tick 任务转向并用速度覆盖朝目标推进，重力与跳跃仍为原版行为。接近目标时步长自适应（`min(speed/20, max(0.06, 水平距离*0.5))`）；仅当目标高度不低于玩家约 0.35 格且在地面撞到障碍时起跳，下台阶/进入低处靠重力。
-- 振荡/卡住时最多做 2 次“边缘轻推”（跳一次并朝目标推 5 tick），用尽后返回 false；检测到进入洞穴/地下立即中止并返回 false。
-- 到达条件：水平距离 ≤ `range` 且 `|dy| ≤ 1.2`。超时、卡住、振荡（轻推用尽）、进入洞穴、取消或 `#stop` 返回 false；暂停时冻结并清除速度覆盖与水平速度，恢复后继续；结束时始终清除速度覆盖与水平动量。不做寻路、不绕障；远距离或复杂地形请用 `moveTo`/`moveToXZ`。
+- 振荡/卡住时结束并返回 false（不使用跳+前推）；检测到进入洞穴/地下立即中止并返回 false。
+- 到达条件：水平距离 ≤ `range` 且 `|dy| ≤ 1.2`。超时、卡住、振荡、进入洞穴、取消或 `#stop` 返回 false；暂停时冻结并清除速度覆盖与水平速度，恢复后继续；结束时始终清除速度覆盖与水平动量。不做寻路、不绕障；远距离或复杂地形请用 `moveTo`/`moveToXZ`。
 
 **`airJumpTo(target, opts?)`**
 
-- `opts`：`speed` 默认 0.20（0.05..0.28 格/tick）；`speedBps` 默认 0（0..20 方块/秒，`>0` 时覆盖 `speed`，取 `bps/20` 并钳制 0.05..1.0 格/tick）；`jumpTicks` 默认 8（1..20；`>=7` 为安全连续节奏，每周期含下落包，`jumpTicks=8` 约 1 格/8 tick；`<7` 为快速 burst 模式）；`burstTicks` 默认 50（10..70）；`recoverTicks` 默认 10（6..20，等待下落包重置服务端漂浮计数）；`range` 默认 0.9（0.2..4）；`timeoutTicks` 默认 300（**`0` 表示无超时**，否则 20..2400）；`requireGround` 默认 false（true 时还须真正落地且在目标高度范围 `target.y - 0.05 .. target.y + 0.75` 内）；`stuckTicks` 默认 0（0 关闭，20..200；相对锚点 3D 位移连续该 tick 数 `< 0.9` 格则提前中止并返回 false，3D 判定避免把竖直爬柱误判为卡住）。
+- `opts`：`speed` 默认 0.20（0.05..0.28 格/tick）；`speedBps` 默认 0（**0..20 方块/秒**，`>0` 时覆盖 `speed`，取 `bps/20` 并钳制 0.05..1.0 格/tick）；`jumpTicks` 默认 8（1..20；`>=7` 为安全连续节奏，每周期含下落包，`jumpTicks=8` 约 1 格/8 tick；`<7` 为快速 burst 模式）；`burstTicks` 默认 50（10..70）；`recoverTicks` 默认 10（6..20，等待下落包重置服务端漂浮计数）；`range` 默认 0.9（0.2..4）；`timeoutTicks` 默认 300（**`0` 表示无超时**，否则 20..2400）；`requireGround` 默认 false（true 时还须真正落地且在目标高度范围 `target.y - 0.05 .. target.y + 0.75` 内）；`stuckTicks` 默认 0（0 关闭，20..200；相对锚点 3D 位移连续该 tick 数 `< 0.9` 格则提前中止并返回 false，3D 判定避免把竖直爬柱误判为卡住）。
 - 到达条件：水平距离 ≤ `range` 且玩家 Y ≥ `target.y - 0.05`（`requireGround` 另有上面约束）；到达后等待落地并保持水平速度为 0；超时/卡住/取消返回 false。
-- 跳跃节奏由客户端 tick 任务精确执行：`jumpTicks >= 7` 每周期至少包含一次下落包；`jumpTicks < 7` 按 `burstTicks`/`recoverTicks` 循环。部分服务端对连续漂浮 tick 有踢出限制（约 81 tick），不要在没有恢复周期的情况下持续逐 tick 跳跃；`airJumpTo` 开始与失败时也会清理 Baritone 移动状态，跳跃期间不要同时调用 `moveTo`/`moveToXZ`。
+- 飞行控制：接近目标时水平步长按剩余距离夹紧（`min(speed, max(0.01, hd*0.5))`）；任意高度撞到方块边缘时先停止水平推力并跳跃爬升，碰撞解除后继续；末段接近目标或撞边时冻结视角，其余时候视角使用死区（2.5°）与限速（20°/tick）平滑；水平飞行由速度向量决定，不影响航线。跳跃节奏由客户端 tick 任务精确执行：`jumpTicks >= 7` 每周期至少包含一次下落包；`jumpTicks < 7` 按 `burstTicks`/`recoverTicks` 循环。部分服务端对连续漂浮 tick 有踢出限制（约 81 tick），不要在没有恢复周期的情况下持续逐 tick 跳跃；`airJumpTo` 开始与失败时也会清理 Baritone 移动状态，跳跃期间不要同时调用 `moveTo`/`moveToXZ`。
+- Air Jump 是直线移动，不绕障；目标被障碍遮挡或超出跳跃能力时返回 false，由脚本改用寻路或垫高。
 
 **`airJumpPickup(target, opts?)`**
 
 - 从当前位置沿直线 XZ 飞向目标方块中心（XZ 取 `floor+0.5`，Y 为传入目标 Y），只在必要时用安全 burst 跳跃维持巡航高度，对准后下降并落地；在目标 XZ 落地后返回 true；超时、取消、进入洞穴/死亡/断线返回 false。
-- `opts`：`speed` 默认 0.28（0.05..0.28 格/tick）；`speedBps` 默认 0（0..20 方块/秒，>0 覆盖 `speed`）；`alignRange` 默认 0.25（0.05..0.8）；`maxLift` 默认 10（0..40）；`timeoutTicks` 默认 600（20..2400）；`noFall` 默认 false；`landingJump` 默认 true（`noFall=true` 时强制关闭）；`jumpTicks` 默认 1（1..20）；`burstTicks` 默认 50（10..70）；`recoverTicks` 默认 10（6..20）；`cruiseY` 可选（-64..320，不传时自动取 `max(dropY+2, 直线路径最高地表+2)`）。
-- 飞行中仅在接近巡航高度仍被水平阻挡时才抬高巡航高度（每次 +1.5、有上限、有间隔）；进入 `underground`/`cave` 立即中止并返回 false；暂停时冻结且不计超时；结束/取消清理水平速度。默认在离地约 1.7 格时执行一次 `jump()` 重置摔落距离；`noFall=true`（Meteor No Fall 已启用时可由脚本传入）或 `landingJump=false` 时直接落地。
+- `opts`：`speed` 默认 0.28（0.05..0.28 格/tick）；`speedBps` 默认 0（**0..20 方块/秒**，>0 覆盖 `speed`）；`alignRange` 默认 0.25（0.05..0.8）；`maxLift` 默认 10（0..40）；`timeoutTicks` 默认 600（20..2400）；`noFall` 默认 false；`landingJump` 默认 true（`noFall=true` 时强制关闭）；`jumpTicks` 默认 1（1..20）；`burstTicks` 默认 50（10..70）；`recoverTicks` 默认 10（6..20）；`cruiseY` 可选（-64..320，不传时自动）；`label` 默认 `"pickup"`（去空格后为空则回退 `"pickup"`，最长 32 字符；用于日志前缀 `AirJump <label>`）。
+- 开始前会取消当前 Baritone 路径/视角与脚本速度覆盖，避免与飞行转向冲突。
+- **巡航**：自动 `cruiseY = max(dropY + 2.0, pathMaxSurface + 2.5)`，其中 `pathMaxSurface` 为起点到目标直线按 ≤0.35 格步长、并检查两侧共 9 列（中心及 ±0.42、±0.30 偏移）得到的最高地表顶；`maxCruiseY = max(cruiseY, startY, dropY) + maxLift`。仅当 `y < cruiseY - 0.15` 或撞到方块边缘时跳跃；巡航中若 `horizontalCollision`、已飞 >3 tick、`y >= cruiseY - 0.85` 且距上次抬升至少 3 tick，则把 `cruiseY` 提高 1.5（不超过 `maxCruiseY`）。水平移动中撞到边缘时先停止水平推力并跳跃爬升，碰撞解除后继续；末段接近目标（`hd <= 0.6`）或撞边时冻结视角，其余时候视角使用死区与限速平滑。
+- **下降与落地**：水平距 ≤ `alignRange` 进入下降阶段，停止水平推进（仅保留微调对准目标中心），动态地面 `groundY = surfaceYAt(玩家所在列) + 1`。`landingJump` 生效且无 `noFall` 时：下落中若 `y - groundY <= 1.7`，执行**一次** `player.jump()` 重置摔落距离；`noFall=true` 或 `landingJump=false` 时直接落地。`onGround` 即返回 true。
+- **安全与暂停**：飞行/下降途中若玩家进入 `underground` 或 `cave`，立即中止并返回 false；`#pause` 期间冻结（水平速度清零、暂停 tick 不计超时），恢复后继续；取消/脚本结束/超时清理水平速度；超时日志 `AirJump <label> timed out at (...)`。
+- Air Jump 拾取为直线飞行、不绕障；巡航高度只按路径地形与有限抬升处理，过高障碍仍可能失败。需要绕障或高差更大时请改用 `moveTo`/`moveToXZ` 或先走到可达位置。
 
 ## 6. `inv` — 玩家物品栏
 
@@ -308,11 +319,11 @@
 | `get(index)`、`find(itemId)`、`count(itemId)`、`freeSlots()` | 读取容器槽位/查找/计数/空位数 |
 | `spaceFor(itemId)`、`isFull(itemId?)` | 还能容纳多少；不传参数判断是否所有槽位都满堆叠，传 itemId 判断 `spaceFor(itemId)==0` |
 | `take(itemId)` | 将容器中所有该物品收入玩家背包，返回实际转移数量；背包放不下的部分留在容器 |
-| `deposit(itemId)` | 将玩家背包中所有该物品移入容器，返回实际转移数量；同一客户端 tick 内对全部匹配堆叠连续 Shift+Click，随后等待服务端应用并反复检查（最多 8 次尝试/连续 2 次无进展），最后等待数量与空间稳定；严格服务端可能只处理部分点击，调用后应校验 |
+| `deposit(itemId)` | 将玩家背包中所有该物品移入容器，返回实际转移数量；同一客户端 tick 内对全部匹配堆叠连续 Shift+Click，随后等待服务端应用并反复检查（最多 8 次尝试/连续 2 次无进展），最后等待数量与空间稳定；严格服务端可能只处理部分点击，调用后应检查 |
 | `close()` | 关闭该容器（同 `container.close()`） |
 
 - 操作容器期间不要同时调用 `world.*` 交互或手动点击界面槽位。`take`/`deposit` 不会自动重试“部分失败”的堆叠；若结果不满足需求，请检查 `count`/`spaceFor` 后再次调用或按脚本逻辑处理。
-- **脚本层说明（`desert_sand_collector` v3.2）**：满背包触发卸货时，脚本把卸货视为当前流程的中断。返回 `depositPos`（以及满背包中断后返回触发位置）在 `speed > 0`、Air Jump 游走启用且目标在表面/露天时优先 speed + Air Jump（按 `airJumpRoamMaxDistance` 分步，空中同样按 `speed`）；目标被遮挡/在地下/低于玩家 >1 格或 Air Jump 失败时回退 Baritone + speed；`speed=0` 时仅高处目标主动 Air Jump。若触发时触发位置附近仍有未拾取沙掉落物（与拾取相同的 `collectRadius`/地面/放弃过滤），卸货后返回触发位置继续拾取，完成后再开始新搜索；若拾取中再次满背包则再次卸货并返回；若触发时已无未拾取掉落物，则卸货后直接新搜索、不返回。完整行为与限制见 [USER_GUIDE.md](USER_GUIDE.md) §4.3.6。
+- **脚本层说明（`desert_sand_collector` 3.7）**：满背包触发卸货时，脚本把卸货视为当前流程的中断。返回 `depositPos`（以及满背包中断后返回触发位置）在 `speed > 0`、Air Jump 游走启用且目标在表面/露天时优先 speed + Air Jump（按 `airJumpRoamMaxDistance` 分步，空中同样按 `speed`）；目标被遮挡/在地下/低于玩家 >1 格或 Air Jump 失败时回退 Baritone + speed（`speed` 在 Baritone/traversal 下可用 `0..30`，直走与 Air-Jump 截到 `20`）；`speed=0` 时仅高处目标主动 Air Jump。若触发时触发位置附近仍有未拾取沙掉落物（与拾取相同的 `collectRadius`/地面/放弃过滤），卸货后返回触发位置继续拾取，完成后再开始新搜索；若拾取中再次满背包则再次卸货并返回；若触发时已无未拾取掉落物，则卸货后直接新搜索、不返回。本次运行中确认存满的容器会被记住，后续卸货直接跳过（不走近、不打开）；手动清空已满容器后请重启脚本。完整行为与限制见 [USER_GUIDE.md](USER_GUIDE.md) §5.3.6。
 
 ## 8. `craft` — 合成
 
@@ -338,7 +349,7 @@
 | `modules.active(name)`（别名 `isActive`） / `modules.toggle(name)` | 模块当前是否激活（被当前脚本借用的模块返回 true）/ 切换激活状态（被借用的模块会报错） |
 | `modules.activate(name)` / `modules.deactivate(name)` | 激活/取消激活其他模块，返回其激活状态；对已激活模块不重复切换；对脚本模块会启动/停止其运行时 |
 | `modules.getSetting(name, setting)`（别名 `getParam`） / `modules.getRawSetting(name, setting)`（别名 `getRawParam`） | 读取设置**当前生效值**（借用期间返回覆盖值）/ 读取真实存储值（忽略借用覆盖） |
-| `modules.setSetting(name, setting, value)` / `modules.set(...)`（别名 `setParam`） | 设置参数/设置（类型/范围校验；模块被借用时禁止，需先 `detach`；返回设置后的生效值） |
+| `modules.setSetting(name, setting, value)` / `modules.set(...)`（别名 `setParam`） | 设置参数/设置（类型/范围检查；模块被借用时禁止，需先 `detach`；返回设置后的生效值） |
 | `modules.run(name, overrides?)` | 让模块执行一次 tick 级逻辑（一次性借用，不改变激活状态），结束后恢复设置并清理按键/进行中状态；不支持脚本模块 |
 | `modules.attach(name, overrides?)`、`modules.detach(name)`、`modules.detachAll()` | 持续借用模块（§9.2） / 解除本脚本对某模块或全部模块的借用（脚本结束时也会自动执行） |
 
@@ -369,11 +380,11 @@
 | `self.active` / `self.running`、`self.module` | 运行中恒为 true；当前脚本模块的 `ModuleValue`（`script=true`） |
 | `self.info(msg)` / `self.warn(msg)` / `self.error(msg)` | 以脚本标题为前缀发聊天消息（灰/黄/红） |
 | `self.disable()` / `self.stop()` | 安静停止当前脚本并取消激活；后续语句不执行，`finally` 仍执行 |
-| `self.getParam(name)` / `self.setParam(name, value)` / `self.paramNames()` | 读写参数；`setParam` 校验类型/范围并持久化 |
+| `self.getParam(name)` / `self.setParam(name, value)` / `self.paramNames()` | 读写参数；`setParam` 检查类型/范围并持久化 |
 
 ### 10.2 `params`
 
-- 脚本顶部用 `param` 声明；运行时 `params.<name>` 或 `params["name"]` 读取；写入 `params.<name> = value` 会立即校验类型/范围并修改对应 Meteor 设置（持久化）。
+- 脚本顶部用 `param` 声明；运行时 `params.<name>` 或 `params["name"]` 读取；写入 `params.<name> = value` 会立即检查类型/范围并修改对应 Meteor 设置（持久化）。
 - 支持类型：`int`、`double`、`bool`、`string`、`blockPos`、`vec3`、`item`、`itemList`、`blockList`、`stringList`；自动生成设置控件并持久化。参数设置也可从模块设置页修改；脚本读到当前设置值。非法默认值/范围在导入时显示错误，不会注册模块。
 
 ### 10.3 `chat`、`log` 与 `cache`
@@ -381,13 +392,13 @@
 - `chat.info(msg)` / `chat.warn(msg)` / `chat.error(msg)`（`warning`/`err` 为别名）：聊天栏消息，前缀为脚本标题；`chat.send(msg)`（别名 `say`）发送玩家聊天；`chat.command(cmd)`（别名 `cmd`）发送命令（自动去掉前导 `/`）。
 - `log.info(...)` / `log.debug(...)`：写入客户端日志/控制台，前缀 `[Script: 标题]`，多个参数以空格连接；**仅当该脚本的 `debug` 参数为 `true` 时写入**（`log.debug` 与 `log.info` 一样输出 info 级日志；未声明 `debug` 参数的脚本不输出）。
 - `log.warn(...)` / `log.error(...)`：**始终写入**（不受 `debug` 影响）；`warning`/`err` 为别名。
-- 日志门控与始终记录的日志：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度禁用/恢复、Direct walk 等）不会写入客户端日志。以下内容始终写入：
+- 日志门控与始终记录的日志：默认 `debug=false` 时，脚本 `log.info`/`log.debug` 与宿主任务诊断（AirJump 拾取、移动、速度、Direct walk 等）不会写入客户端日志。以下内容始终写入：
   - `log.warn`、`log.error`；
-  - 启动/参数校验错误与运行时 `fail()`/未捕获错误（除日志外，游戏中仍在聊天栏显示）；
+  - 启动/参数检查错误与运行时 `fail()`/未捕获错误（除日志外，游戏中仍在聊天栏显示）；
   - 脚本模块 `[Script: <标题>] Started (<文件> v<版本>).` 与 `Stopped (...)` 行（日志自带时间戳）；
   - 少量状态行：Baritone 暂停/恢复、`Baritone #stop`、脚本目录。
 - 宿主任务诊断只在至少一个运行中脚本开启 `debug` 时写入；将 `debug` 设为 `true` 可恢复详细脚本与宿主日志。开启后日志可能包含世界种子、坐标等敏感信息，分享前请脱敏。`chat.*` 消息不受 `debug` 影响；需要玩家可见的结果请使用 `chat.*`，`log.info` 默认只作为调试日志。
-- `desert_sand_collector` v3.2 的卸货返回/中断日志（如 `Return (deposit point): ...`、`Air Jump roam (deposit point)`、`Deposit: interrupting current stage ...`、`returning to (...) to continue pickup`）属脚本 `log.info`，同样受该脚本的 `debug` 参数门控；`log.warn`/`log.error` 始终记录。
+- `desert_sand_collector` 3.7 的详细进度与返回/中断日志属脚本 `log.info`（如 `Return (deposit point): ...`、`Deposit: interrupting current stage ...` 等，具体以脚本当前实现为准），同样受该脚本的 `debug` 参数门控；`log.warn`/`log.error` 始终记录。
 - `cache`：按脚本 ID 命名空间隔离的**字符串**键值缓存。`get(key)`（别名 `read`）、`set(key, value)`（别名 `write`；`value` 为 null 时删除）、`delete(key)`（别名 `remove`，返回是否删除）、`has(key)`、`keys()`、`clear()`。仅存于客户端内存：同一客户端会话内跨脚本停用/重新激活保留，客户端重启/退出后清空，不写磁盘；需要跨重启持久化时使用 `os.writeFile`/`os.readFile`。
 
 ## 11. `os`、`http`、`json`、`items`
@@ -451,6 +462,8 @@ try {
 - `Chunk at ... is not loaded`：区块未加载；先 `waitChunk` 或移动。
 - `Refusing to mine ...: removing it could release an adjacent fluid.`：流体安全拒绝（§4.6）；改用安全位置或跳过。
 - `Refusing to mine ...: required tool is not in the main hand.` / `... is no longer in the main hand.`：主手不满足工具约束；切换工具或重试剩余方块。
+- `speed must be 0..30 blocks/second (0 = off)`：`moveTo`/`moveToXZ` 的 `opts.speed` 越界；`walkTo`/Air-Jump 的 `speed`/`speedBps` 仍为 0..20。
+- `airJumpPickup: label must be at most 32 characters` / `airJumpTo: speedBps must be 0..20 blocks/second` / `airJumpPickup: speedBps must be 0..20 blocks/second`：Air Jump 选项越界。
 - `Unknown module 'x'` / `Module 'x' has no setting 'y' (available: ...)` / `Module 'x' is currently borrowed by a script; detach it before changing its settings`：模块或设置名无法解析，或借用中的模块禁止修改；用 `modules.list()`/`settings` 查看，修改前先 `detach`。
 - `Unknown member 'x' on ... (available: ...)` / `A container screen is open...` / `Player died.`：成员名错误；开着非玩家容器时调用了 `inv.*`/2×2 合成（先关闭或改用 `container.*`）；玩家死亡自动中止。
 
@@ -458,5 +471,8 @@ try {
 
 - 所有交互都要验证结果；机器判断请读方块/物品/位置状态，不要依赖聊天栏反馈。`world.findBlocks` 扫描体积上限 1,000,000、`surfaceSand` 列数上限 262,144，请限制搜索范围；连续挖大量方块用 `world.mineBatch`，不要逐块 `world.mine`。
 - 参数修改不会热重载运行中的脚本，库文件编辑后需 Refresh；`os.exec`、文件写入与 `http` 可影响本机/网络，只运行可信脚本；循环/函数/API 调用都会检查取消，应使用 `sleep` 并避免无限循环或大量内存分配。
+- `world.mineBatch` 的耐久保护是宿主侧每调用最坏情况预算，`world.mine` 为单块前/中复核；脚本若要连续挖矿，仍应按 `toolMinDurability` 规划子批、在子批间读取耐久，并在 `toolLost` 或 `remaining` 非零时重新选工具后只重试剩余方块。
+- `moveTo`/`moveToXZ` 的高速移动由 traversal 执行：路线仍由 Baritone 规划（不切角，背包物品会影响规划）；仅 Speed Vanilla 且关闭 `only-on-ground` 时主引擎接管，其他 Speed 模式走后备跟随器；`GoalNear`/`GoalNearXZ` 不触发合成坑跳跃回退。低净空挖穿依赖 Baritone 的 `allowBreak`/`allowPlace` 与合适镐（脚本移动期间这两个设置被临时关闭）；水/PILLAR 让出可能耗时数秒；控制期间 `maxFallHeightNoWater` 临时为 4，生存模式可能摔伤；未对所有地形/服务器验证，请从保守速度开始。
+- 排查 traversal 时可在启动参数加 `-Dtraversal.debug=true`（或环境变量 `TRAVERSAL_DEBUG=1`）；`-Dtraversal.debug.file=<path>` 可指定遥测输出文件（默认写入 Meteor 目录下的 `traversal-telemetry.jsonl`）。遥测可能包含坐标，分享前请脱敏。
 - 排查脚本时把 `debug` 设为 `true` 可恢复 `log.info`/`log.debug` 与宿主任务诊断；默认 `debug=false` 只保留警告/错误、启动/停止、错误与少量状态行（§10.3）。分享日志前请先移除种子、坐标与服务器地址等隐私信息。
-- 合成仅支持工作台配方；容器仅支持 §7 所列类型；`modules.run` 仅执行一次 tick 级逻辑；`async/await` 无并发。
+- 合成仅支持工作台配方；容器仅支持 §7 所列类型；`modules.run` 仅执行一次 tick 级逻辑；`async/await` 无并发；Air Jump 为直线飞行，不绕障。

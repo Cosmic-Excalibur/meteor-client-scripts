@@ -38,6 +38,8 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 /** Implementation of the {@code player} script namespace, including Baritone-based movement. */
 public final class PlayerApi implements ScriptHostValue {
+    private static final boolean AIR_DEBUG = Boolean.getBoolean("meteor.debugAirJump");
+
     private final ScriptApi api;
 
     public PlayerApi(ScriptApi api) {
@@ -54,6 +56,24 @@ public final class PlayerApi implements ScriptHostValue {
         if (value instanceof PosValue pv) return pv.center();
         if (value instanceof VecValue vv) return vv.vec;
         return ScriptValues.toVec3d(value, what);
+    }
+
+    /**
+     * Camera-friendly air yaw. Flight direction comes from the velocity vector, so the view
+     * ignores micro-oscillations (deadband) and turns at a bounded rate instead of snapping,
+     * avoiding yaw twitch when skimming a block edge.
+     */
+    private static float applyAirYaw(ClientPlayerEntity p, float desiredYaw, float lastSet) {
+        if (Float.isNaN(lastSet)) {
+            p.setYaw(desiredYaw);
+            return desiredYaw;
+        }
+        float diff = MathHelper.wrapDegrees(desiredYaw - lastSet);
+        if (Math.abs(diff) < 2.5f) return lastSet;
+        float step = Math.max(-20.0f, Math.min(20.0f, diff));
+        float next = lastSet + step;
+        p.setYaw(next);
+        return next;
     }
 
     private static String facingOf(ClientPlayerEntity player) {
@@ -383,12 +403,12 @@ public final class PlayerApi implements ScriptHostValue {
         return ticks;
     }
 
-    /** Parses {@code opts.speed}: optional Meteor-Speed-style walking speed in blocks/second (0 = off). */
+    /** Parses {@code opts.speed}: optional Baritone walking speed in blocks/second (0 = off; up to 30). */
     private static double parseMoveSpeed(Map<String, Object> opts) {
         Object raw = opts.get("speed");
         if (raw == null) return 0;
         double speed = ScriptValues.toDouble(raw, "speed");
-        if (speed < 0 || speed > 20) throw new ScriptRuntimeError("speed must be 0..20 blocks/second (0 = off)");
+        if (speed < 0 || speed > 30) throw new ScriptRuntimeError("speed must be 0..30 blocks/second (0 = off)");
         return speed;
     }
 
@@ -502,9 +522,6 @@ public final class PlayerApi implements ScriptHostValue {
         private boolean hasAnchor;
         private boolean paused;
         private boolean finished;
-        private int nudgeTicks;
-        private int nudgeCount;
-        private static final int NUDGE_TICKS = 5;
 
         DirectWalkTask(ScriptRuntime runtime, Vec3d target, double range, long timeoutTicks, double speed, boolean jump, int stallTicks, CompletableFuture<Boolean> future) {
             this.runtime = runtime;
@@ -542,21 +559,6 @@ public final class PlayerApi implements ScriptHostValue {
             pathLen = 0;
         }
 
-        /**
-         * Edge-jitter recovery: when direct walking oscillates across a block edge or stalls
-         * (for example at high speed next to a 1x1 hole), do not give up immediately. Jump once
-         * and push forward toward the target for a few ticks, then resume normal direct walking.
-         * This frees the player from the edge/rim and usually lets the walk finish normally.
-         */
-        private void beginEdgeNudge(ClientPlayerEntity p, String reason) {
-            nudgeCount++;
-            nudgeTicks = NUDGE_TICKS;
-            if (p.isOnGround()) p.jump();
-            resetEdgeDetector(p);
-            jumpCooldown = 4;
-            ScriptLog.info("Direct walk: " + reason + " detected near a block edge (nudge " + nudgeCount + "/2); jumping forward to free the player.");
-        }
-
         @Override
         public boolean tick() {
             if (future.isDone()) {
@@ -573,7 +575,6 @@ public final class PlayerApi implements ScriptHostValue {
             if (runtime.isPaused()) {
                 if (!paused) {
                     paused = true;
-                    nudgeTicks = 0;
                     ScriptSpeedControl.clear();
                     stopHorizontal(p);
                 }
@@ -581,7 +582,6 @@ public final class PlayerApi implements ScriptHostValue {
             }
             if (paused) {
                 paused = false;
-                nudgeTicks = 0;
                 ScriptSpeedControl.beginDirect(speed, target.x, target.z);
                 resetEdgeDetector(p);
             }
@@ -607,21 +607,6 @@ public final class PlayerApi implements ScriptHostValue {
             if (hd <= range && Math.abs(dy) <= 1.2) {
                 finish(true, p);
                 return false;
-            }
-
-            if (nudgeTicks > 0) {
-                nudgeTicks--;
-                double step = Math.min(0.24, Math.max(0.08, hd * 0.5));
-                double nvx = hd > 0.001 ? dx / hd * step : 0;
-                double nvz = hd > 0.001 ? dz / hd * step : 0;
-                ScriptSpeedControl.setAirVelocity(nvx, nvz);
-                p.setVelocity(nvx, p.getVelocity().y, nvz);
-                if (nudgeTicks == 0) {
-                    ScriptSpeedControl.beginDirect(speed, target.x, target.z);
-                    resetEdgeDetector(p);
-                    jumpCooldown = 3;
-                }
-                return true;
             }
 
             if (hd > 0.001) {
@@ -658,10 +643,7 @@ public final class PlayerApi implements ScriptHostValue {
                 }
             }
             if (stallTicks > 0 && stalled >= stallTicks && ticks > 10) {
-                if (nudgeCount < 2) {
-                    beginEdgeNudge(p, "stall");
-                    return true;
-                }
+                ScriptLog.info("Direct walk stalled near (" + String.format(java.util.Locale.ROOT, "%.2f", px) + "," + String.format(java.util.Locale.ROOT, "%.2f", pz) + "); stopping so the caller can fall back to Baritone/Air-Jump (no jump-forward edge nudge).");
                 finish(false, p);
                 return false;
             }
@@ -685,10 +667,7 @@ public final class PlayerApi implements ScriptHostValue {
                     anchorTick = ticks;
                     pathLen = 0;
                 } else if (ticks - anchorTick >= 14 && pathLen >= 1.1) {
-                    if (nudgeCount < 2) {
-                        beginEdgeNudge(p, "oscillation");
-                        return true;
-                    }
+                    ScriptLog.info("Direct walk oscillated near (" + String.format(java.util.Locale.ROOT, "%.2f", px) + "," + String.format(java.util.Locale.ROOT, "%.2f", pz) + "); stopping so the caller can fall back to Baritone/Air-Jump (no jump-forward edge nudge).");
                     finish(false, p);
                     return false;
                 }
@@ -736,6 +715,9 @@ public final class PlayerApi implements ScriptHostValue {
         int burstTicks = opts.get("burstTicks") != null ? ScriptValues.toInt(opts.get("burstTicks"), "airJumpPickup.burstTicks") : 50;
         int recoverTicks = opts.get("recoverTicks") != null ? ScriptValues.toInt(opts.get("recoverTicks"), "airJumpPickup.recoverTicks") : 10;
         Double cruiseY = opts.get("cruiseY") != null ? ScriptValues.toDouble(opts.get("cruiseY"), "airJumpPickup.cruiseY") : null;
+        String label = opts.get("label") != null ? String.valueOf(opts.get("label")).trim() : "pickup";
+        if (label.isEmpty()) label = "pickup";
+        if (label.length() > 32) throw new ScriptRuntimeError("airJumpPickup: label must be at most 32 characters");
 
         if (speed < 0.05 || speed > 0.28) throw new ScriptRuntimeError("airJumpPickup: speed must be 0.05..0.28 blocks/tick");
         if (speedBps < 0 || speedBps > 20) throw new ScriptRuntimeError("airJumpPickup: speedBps must be 0..20 blocks/second");
@@ -750,8 +732,15 @@ public final class PlayerApi implements ScriptHostValue {
 
         ScriptRuntime runtime = api.runtime();
         if (runtime.isPaused()) runtime.callOnClient(() -> null);
+        // make sure no Baritone path / look target is left fighting the Air-Jump steering (a
+        // Baritone look override plus the task's yaw would look like camera/yaw spasms). ScriptMovement
+        // cancel clears pathing, forced keys and the script Speed override.
+        api.client(() -> {
+            ScriptMovement.cancel(mc);
+            return null;
+        });
         CompletableFuture<Boolean> future = new CompletableFuture<>();
-        ScriptClientTasks.add(new AirJumpPickupTask(runtime, target, speed, alignRange, maxLift, cruiseY, landingJumpEnabled(noFall, landingJump), jumpTicks, burstTicks, recoverTicks, timeoutTicks, future));
+        ScriptClientTasks.add(new AirJumpPickupTask(runtime, target, speed, alignRange, maxLift, cruiseY, landingJumpEnabled(noFall, landingJump), jumpTicks, burstTicks, recoverTicks, timeoutTicks, label, future));
 
         while (!future.isDone()) {
             runtime.checkCancelled();
@@ -787,6 +776,12 @@ public final class PlayerApi implements ScriptHostValue {
         private double progressX, progressY, progressZ;
         private boolean hasProgressAnchor;
         private int noProgressTicks;
+        private float debugLastYawSet = Float.NaN;
+        private int debugTicks;
+
+        private static String f(double v) {
+            return String.format(java.util.Locale.ROOT, "%.2f", v);
+        }
 
         AirJumpTask(ScriptRuntime runtime, Vec3d target, double speed, int jumpTicks, boolean fast, int burstTicks, int recoverTicks, double range, long timeoutTicks, boolean requireGround, int stuckTicks, CompletableFuture<Boolean> future) {
             this.runtime = runtime;
@@ -865,7 +860,7 @@ public final class PlayerApi implements ScriptHostValue {
                 return false;
             }
 
-            // Stuck detection for Air-Jump roaming. If the player stays near the same spot
+            // stuck detection for Air-Jump roaming. If the player stays near the same spot
             // for a while (blocked by a ceiling/wall/edge), abort early so the script can switch
             // to a Baritone route instead of burning the whole timeout.
             if (stuckTicks > 0) {
@@ -894,18 +889,50 @@ public final class PlayerApi implements ScriptHostValue {
                 }
             }
 
+            float debugDesiredYaw = Float.NaN;
             if (hd > 0.001) {
-                float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-                p.setYaw(yaw);
+                debugDesiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+                if (AIR_DEBUG) {
+                    debugTicks++;
+                    float before = p.getYaw();
+                    double yawErr = debugLastYawSet == Float.NaN ? 0 : Math.abs(MathHelper.wrapDegrees(before - debugLastYawSet));
+                    IBaritone dbgBt = BaritoneAPI.getProvider().getPrimaryBaritone();
+                    boolean dbgPathing = dbgBt != null && dbgBt.getPathingBehavior().isPathing();
+                    boolean dbgGoal = dbgBt != null && dbgBt.getCustomGoalProcess().isActive();
+                    boolean dbgLook = dbgBt != null && dbgBt.getPathingBehavior().getCurrent() != null;
+                    MeteorClient.LOG.info("[AirJumpTask] tick={} pos=({},{},{}) yawBefore={} yawSetPrev={} yawDesired={} yawErr={} hd={} vy={} onGround={} coll={} targetY={} baritone(pathing={},goal={},exec={})",
+                        debugTicks, f(p.getX()), f(p.getY()), f(p.getZ()), f(before), f(debugLastYawSet), f(debugDesiredYaw), f(yawErr),
+                        f(hd), f(p.getVelocity().y), p.isOnGround(), p.horizontalCollision, f(target.y), dbgPathing, dbgGoal, dbgLook);
+                    if (yawErr > 5.0) MeteorClient.LOG.warn("[AirJumpTask] YAW-OVERRIDE before={} wasSet={} diff={} baritone(pathing={},goal={},exec={})", f(before), f(debugLastYawSet), f(yawErr), dbgPathing, dbgGoal, dbgLook);
+                }
+                // freeze the view when very close to the target so a collision or a tiny
+                // overshoot cannot flip the desired yaw 180 degrees and make the camera jitter.
+                // freeze while colliding with a block edge and rate-limit/deadband yaw
+                // changes so skimming an edge below cannot make the camera twitch. Flight velocity
+                // is set directly from (dx,dz) below, so camera smoothing does not affect the path.
+                if (hd > 0.6 && !p.horizontalCollision) {
+                    debugLastYawSet = applyAirYaw(p, debugDesiredYaw, debugLastYawSet);
+                }
             }
-            double factor = hd < 0.6 ? hd / 0.6 : 1.0;
-            double vx = hd > 0.001 ? dx / hd * speed * factor : 0;
-            double vz = hd > 0.001 ? dz / hd * speed * factor : 0;
+            // clamp the horizontal step to half the remaining distance (vanilla-style arrival)
+            // so high speed cannot overshoot the target and flip the heading back and forth.
+            double step = Math.min(speed, Math.max(0.01, hd * 0.5));
+            double vx = hd > 0.001 ? dx / hd * step : 0;
+            double vz = hd > 0.001 ? dz / hd * step : 0;
+            // whenever a block edge blocks the flight (not only below an elevated target),
+            // stop pushing sideways and climb first; otherwise the player skims/stalls at the
+            // edge and the camera looks like it twitches. Normal forward flight resumes as soon
+            // as the collision clears.
+            boolean blockedNow = p.horizontalCollision;
+            if (blockedNow) {
+                vx = 0;
+                vz = 0;
+            }
 
-            // Keep jumping while below the target height; when already at/above target height
-            // but not yet horizontally over it, keep a small upward cadence so the player does
-            // not fall back into the pit while crossing the rim.
-            boolean wantJump = p.getY() < target.y + 0.15;
+            // Keep jumping while below the target height or while blocked by an edge; when
+            // already at/above target height but not yet horizontally over it, keep a small
+            // upward cadence so the player does not fall back into the pit while crossing the rim.
+            boolean wantJump = p.getY() < target.y + 0.15 || blockedNow;
 
             if (fast) {
                 if (recovering) {
@@ -959,6 +986,7 @@ public final class PlayerApi implements ScriptHostValue {
         private final int burstTicks;
         private final int recoverTicks;
         private final long timeoutTicks;
+        private final String label;
         private final CompletableFuture<Boolean> future;
 
         private boolean initialized;
@@ -973,9 +1001,11 @@ public final class PlayerApi implements ScriptHostValue {
         private boolean descending;
         private boolean landingJumpDone;
         private int lastLiftTick = -100;
+        private float debugLastYawSet = Float.NaN;
+        private int debugTicks;
 
         AirJumpPickupTask(ScriptRuntime runtime, Vec3d target, double speed, double alignRange, double maxLift, Double configuredCruiseY,
-                          boolean landingJump, int jumpTicks, int burstTicks, int recoverTicks, long timeoutTicks, CompletableFuture<Boolean> future) {
+                          boolean landingJump, int jumpTicks, int burstTicks, int recoverTicks, long timeoutTicks, String label, CompletableFuture<Boolean> future) {
             this.runtime = runtime;
             this.target = target;
             this.speed = speed;
@@ -987,7 +1017,12 @@ public final class PlayerApi implements ScriptHostValue {
             this.burstTicks = burstTicks;
             this.recoverTicks = recoverTicks;
             this.timeoutTicks = timeoutTicks;
+            this.label = label;
             this.future = future;
+        }
+
+        private String tag() {
+            return "AirJump " + label;
         }
 
         private void stopHorizontal(ClientPlayerEntity p) {
@@ -1009,16 +1044,25 @@ public final class PlayerApi implements ScriptHostValue {
         }
 
         private static double maxSurfaceAlongLine(ClientWorld w, double x0, double z0, double x1, double z1) {
+            // sample finely and also check columns around the flight line (player width/block
+            // edges) so the cruise altitude clears the edges of blocks we pass over, not just the
+            // centre line. This prevents skimming/clipping block edges during Air-Jump roaming.
             double dx = x1 - x0, dz = z1 - z0;
             double dist = Math.sqrt(dx * dx + dz * dz);
-            int steps = Math.max(1, (int) Math.ceil(dist / 0.75));
+            int steps = Math.max(1, (int) Math.ceil(dist / 0.35));
             double max = -1;
+            double[] offX = {0.0, 0.42, -0.42, 0.0, 0.0, 0.30, 0.30, -0.30, -0.30};
+            double[] offZ = {0.0, 0.0, 0.0, 0.42, -0.42, 0.30, -0.30, 0.30, -0.30};
             for (int i = 0; i <= steps; i++) {
                 double t = i / (double) steps;
-                int x = (int) Math.floor(x0 + dx * t);
-                int z = (int) Math.floor(z0 + dz * t);
-                int top = WorldApi.surfaceYAt(w, x, z);
-                if (top > max) max = top;
+                double px = x0 + dx * t;
+                double pz = z0 + dz * t;
+                for (int k = 0; k < offX.length; k++) {
+                    int x = (int) Math.floor(px + offX[k]);
+                    int z = (int) Math.floor(pz + offZ[k]);
+                    int top = WorldApi.surfaceYAt(w, x, z);
+                    if (top > max) max = top;
+                }
             }
             return max;
         }
@@ -1077,7 +1121,7 @@ public final class PlayerApi implements ScriptHostValue {
 
             if (ticks >= timeoutTicks) {
                 stopHorizontal(p);
-                ScriptLog.info("AirJump pickup timed out at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + ").");
+                ScriptLog.info(tag() + " timed out at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + ").");
                 finish(false);
                 return false;
             }
@@ -1088,17 +1132,17 @@ public final class PlayerApi implements ScriptHostValue {
                 targetZ = Math.floor(target.z) + 0.5;
                 dropY = target.y;
                 pathMaxSurface = maxSurfaceAlongLine(w, p.getX(), p.getZ(), targetX, targetZ);
-                double auto = Math.max(dropY + 2.0, pathMaxSurface + 2.0);
+                double auto = Math.max(dropY + 2.0, pathMaxSurface + 2.5);
                 cruiseY = configuredCruiseY != null ? configuredCruiseY : auto;
                 maxCruiseY = Math.max(cruiseY, Math.max(p.getY(), dropY)) + maxLift;
                 initialized = true;
-                ScriptLog.info("AirJump pickup: target=(" + f(targetX) + "," + f(dropY) + "," + f(targetZ) + "), start=(" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), pathMaxSurface=" + f(pathMaxSurface) + ", cruiseY=" + f(cruiseY) + ", maxCruiseY=" + f(maxCruiseY) + ", landingJump=" + landingJump + ", speed=" + f(speed) + " b/t.");
+                ScriptLog.info(tag() + ": target=(" + f(targetX) + "," + f(dropY) + "," + f(targetZ) + "), start=(" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), pathMaxSurface=" + f(pathMaxSurface) + ", cruiseY=" + f(cruiseY) + ", maxCruiseY=" + f(maxCruiseY) + ", landingJump=" + landingJump + ", speed=" + f(speed) + " b/t.");
             }
 
             // Never fly into a cave/covered area: abort and let the script's cave-escape logic run.
             if (WorldApi.isPlayerUnderground(w, p) || WorldApi.isPlayerCoveredUnderground(w, p)) {
                 stopHorizontal(p);
-                ScriptLog.info("AirJump pickup aborted: player entered a cave/covered underground area.");
+                ScriptLog.info(tag() + " aborted: player entered a cave/covered underground area.");
                 finish(false);
                 return false;
             }
@@ -1107,17 +1151,39 @@ public final class PlayerApi implements ScriptHostValue {
             double dz = targetZ - p.getZ();
             double hd = Math.sqrt(dx * dx + dz * dz);
 
+            if (AIR_DEBUG) {
+                debugTicks++;
+                float before = p.getYaw();
+                float desired = hd > 0.001 ? (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0) : before;
+                double yawErr = debugLastYawSet == Float.NaN ? 0 : Math.abs(MathHelper.wrapDegrees(before - debugLastYawSet));
+                IBaritone dbgBt = BaritoneAPI.getProvider().getPrimaryBaritone();
+                boolean dbgPathing = dbgBt != null && dbgBt.getPathingBehavior().isPathing();
+                boolean dbgGoal = dbgBt != null && dbgBt.getCustomGoalProcess().isActive();
+                boolean dbgExec = dbgBt != null && dbgBt.getPathingBehavior().getCurrent() != null;
+                MeteorClient.LOG.info("[AirJumpPickup] tick={} pos=({},{},{}) yawBefore={} yawSetPrev={} yawWanted={} yawErr={} hd={} vy={} onGround={} coll={} descending={} cruiseY={} targetY={} baritone(pathing={},goal={},exec={})",
+                    debugTicks, f(p.getX()), f(p.getY()), f(p.getZ()), f(before), f(debugLastYawSet), f(desired), f(yawErr),
+                    f(hd), f(p.getVelocity().y), p.isOnGround(), p.horizontalCollision, descending, f(cruiseY), f(dropY), dbgPathing, dbgGoal, dbgExec);
+                if (yawErr > 5.0) MeteorClient.LOG.warn("[AirJumpPickup] YAW-OVERRIDE before={} wasSet={} diff={} baritone(pathing={},goal={},exec={})", f(before), f(debugLastYawSet), f(yawErr), dbgPathing, dbgGoal, dbgExec);
+            }
+
             if (!descending) {
                 if (hd <= alignRange) {
                     descending = true;
-                    ScriptLog.info("AirJump pickup: aligned at XZ (" + f(p.getX()) + "," + f(p.getZ()) + "), hd=" + f(hd) + "; descending from y=" + f(p.getY()) + " (dropY=" + f(dropY) + ").");
+                    ScriptLog.info(tag() + ": aligned at XZ (" + f(p.getX()) + "," + f(p.getZ()) + "), hd=" + f(hd) + "; descending from y=" + f(p.getY()) + " (targetY=" + f(dropY) + ").");
                 } else {
                     // Straight-line shortest XZ route: steer directly at the drop block centre.
                     double step = Math.min(speed, Math.max(0.02, hd * 0.5));
                     double vx = dx / hd * step;
                     double vz = dz / hd * step;
                     float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-                    p.setYaw(yaw);
+                    // freeze the view in the final approach so collisions/edge contact cannot
+                    // flip the desired yaw and cause camera spasms.
+                    // also freeze while touching an edge and rate-limit/deadband yaw changes
+                    // during cruise; velocity is applied directly from (dx,dz), so smoothing the
+                    // camera does not change the flight line.
+                    if (hd > 0.6 && !p.horizontalCollision) {
+                        debugLastYawSet = applyAirYaw(p, yaw, debugLastYawSet);
+                    }
 
                     // Only raise the cruise altitude when actually blocked near the cruise height,
                     // and at most once every few ticks; never climb continuously while merely
@@ -1125,17 +1191,25 @@ public final class PlayerApi implements ScriptHostValue {
                     // planned cruise height (terrain max + 2 already clears normal obstacles);
                     // only an unexpected blocker at that height triggers a controlled lift.
                     if (p.horizontalCollision && ticks > 3 && cruiseY < maxCruiseY
-                        && p.getY() >= cruiseY - 0.85 && ticks - lastLiftTick >= 8) {
+                        && p.getY() >= cruiseY - 0.85 && ticks - lastLiftTick >= 3) {
                         double old = cruiseY;
                         cruiseY = Math.min(maxCruiseY, cruiseY + 1.5);
                         lastLiftTick = ticks;
                         if (cruiseY > old + 0.01) {
-                            ScriptLog.info("AirJump pickup: obstacle ahead at cruise height, raising cruiseY " + f(old) + " -> " + f(cruiseY) + " (max " + f(maxCruiseY) + ").");
+                            ScriptLog.info(tag() + ": obstacle ahead at cruise height, raising cruiseY " + f(old) + " -> " + f(cruiseY) + " (max " + f(maxCruiseY) + ").");
                         }
                     }
 
-                    boolean wantJump = p.getY() < cruiseY - 0.15;
+                    // Any edge collision during cruise stops horizontal push and climbs; pushing
+                    // into the edge for several ticks before raising the cruise height causes a
+                    // brief stop and camera jitter.
+                    boolean blockedNow = p.horizontalCollision;
+                    boolean wantJump = p.getY() < cruiseY - 0.15 || blockedNow;
                     jumpControl(p, wantJump);
+                    if (blockedNow) {
+                        vx = 0;
+                        vz = 0;
+                    }
                     // Apply in PlayerMoveEvent after Speed so airborne speed works with Speed on.
                     ScriptSpeedControl.setAirVelocity(vx, vz);
                     p.setVelocity(vx, p.getVelocity().y, vz);
@@ -1157,12 +1231,12 @@ public final class PlayerApi implements ScriptHostValue {
             if (landingJump && !landingJumpDone && !p.isOnGround() && p.getVelocity().y < 0 && p.getY() - groundY <= 1.7) {
                 p.jump();
                 landingJumpDone = true;
-                ScriptLog.info("AirJump pickup: landing jump at y=" + f(p.getY()) + " (" + f(p.getY() - groundY) + " above groundY=" + f(groundY) + ") to reset fall damage.");
+                ScriptLog.info(tag() + ": landing jump at y=" + f(p.getY()) + " (" + f(p.getY() - groundY) + " above groundY=" + f(groundY) + ") to reset fall damage.");
             }
 
             if (p.isOnGround()) {
                 stopHorizontal(p);
-                ScriptLog.info("AirJump pickup: landed at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), hd=" + f(hd) + ", landingJump=" + landingJumpDone + ", landingJumpAllowed=" + landingJump + ".");
+                ScriptLog.info(tag() + ": landed at (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + "), hd=" + f(hd) + ", landingJump=" + landingJumpDone + ", landingJumpAllowed=" + landingJump + ".");
                 finish(true);
                 return false;
             }
@@ -1271,13 +1345,9 @@ public final class PlayerApi implements ScriptHostValue {
                 double lastX = 0, lastY = 0, lastZ = 0;
                 boolean hasPos = false;
                 boolean hasMoved = false;
-                boolean speedDisabled = false;
-                double lastAppliedSpeed = speed;
                 double anchorX = 0, anchorZ = 0;
                 long anchorTick = start;
                 boolean hasAnchor = false;
-                double speedOffX = 0, speedOffZ = 0;
-                long speedOffTick = 0;
 
                 while (true) {
                     runtime.checkCancelled();
@@ -1315,24 +1385,6 @@ public final class PlayerApi implements ScriptHostValue {
 
                     long now = api.manager().getClientTicks();
 
-                    // Speed safety 1: ease off near the goal/waypoint. High override speeds (12 b/s
-                    // = 0.6 blocks/tick) overshoot block-centre waypoints and bounce on boundaries,
-                    // especially when entering a 1x1 hole. Within ~3.5 blocks of the target, cap the
-                    // override so Baritone can line up at near-normal speed; farther away the full
-                    // requested speed still applies.
-                    if (speed > 0 && !speedDisabled) {
-                        double distGoal = Math.hypot(state.x - (targetPos.getX() + 0.5), state.z - (targetPos.getZ() + 0.5));
-                        double wanted = speed;
-                        if (distGoal < 3.5) {
-                            wanted = Math.min(speed, Math.max(2.5, 1.5 + (distGoal - range) * 2.5));
-                        }
-                        if (wanted < 1.0) wanted = 1.0;
-                        if (Math.abs(wanted - lastAppliedSpeed) >= 0.05) {
-                            ScriptSpeedControl.beginBaritone(wanted);
-                            lastAppliedSpeed = wanted;
-                        }
-                    }
-
                     // Track per-tick movement (for both the classic stall check and the
                     // net-progress check below).
                     if (!hasPos) {
@@ -1354,32 +1406,10 @@ public final class PlayerApi implements ScriptHostValue {
                         }
                     }
 
-                    // Speed restoration. If the Speed override was disabled because of a
-                    // temporary edge/obstacle oscillation, re-enable the user's requested speed
-                    // once the player really starts moving again (>=1.5 blocks from the point where
-                    // speed was disabled), instead of staying at normal Baritone speed for the rest
-                    // of this long roaming leg. If the oscillation returns, speed is disabled again.
-                    if (speedDisabled && speed > 0) {
-                        double recovered = Math.hypot(state.x - speedOffX, state.z - speedOffZ);
-                        if (recovered >= 1.5 && now - speedOffTick >= 8) {
-                            speedDisabled = false;
-                            lastAppliedSpeed = 0;
-                            anchorX = state.x;
-                            anchorZ = state.z;
-                            anchorTick = now;
-                            lastX = state.x;
-                            lastY = state.y;
-                            lastZ = state.z;
-                            lastMoveTick = now;
-                            ScriptLog.info("Script speed restored after recovery (moved " + String.format(java.util.Locale.ROOT, "%.2f", recovered) + " blocks from the stuck spot); resuming the user's speed setting (" + String.format(java.util.Locale.ROOT, "%.2f", speed) + " b/s).");
-                        }
-                    }
-
-                    // Speed safety 2: oscillation / no net progress. Oscillating across a block
-                    // boundary keeps the per-tick "moved" check happy forever, so also measure net
-                    // displacement from an anchor. If the player makes no net progress for a window,
-                    // first drop the Speed override and let normal Baritone recover; if it still
-                    // cannot progress, stop the movement so the caller can fall back (AirJump/etc.).
+                    // Net-progress check: oscillating across a block boundary keeps the per-tick
+                    // "moved" check happy forever, so also measure net displacement from an anchor.
+                    // If the player makes no net progress for a window, stop the movement so the
+                    // caller can fall back (Air-Jump/etc.). Speed is never modified or disabled.
                     if (!hasAnchor) {
                         anchorX = state.x;
                         anchorZ = state.z;
@@ -1394,36 +1424,8 @@ public final class PlayerApi implements ScriptHostValue {
                         } else if (hasMoved) {
                             long window = Math.max(24, stallTicks > 0 ? stallTicks : 32);
                             if (now - anchorTick >= window) {
-                                if (speed > 0 && !speedDisabled) {
-                                    speedDisabled = true;
-                                    ScriptSpeedControl.clear();
-                                    lastAppliedSpeed = 0;
-                                    speedOffX = state.x;
-                                    speedOffZ = state.z;
-                                    speedOffTick = now;
-                                    anchorX = state.x;
-                                    anchorZ = state.z;
-                                    anchorTick = now;
-                                    lastX = state.x;
-                                    lastY = state.y;
-                                    lastZ = state.z;
-                                    lastMoveTick = now;
-                                    // Nudge: jump once and let Baritone keep pressing forward along
-                                    // the ORIGINAL ROUTE direction (its current path/input), not a
-                                    // straight line to the goal, so the player steps forward off
-                                    // the block edge/rim instead of moving in a wrong direction.
-                                    try {
-                                        api.client(() -> {
-                                            ClientPlayerEntity p = player();
-                                            if (p.isOnGround()) p.jump();
-                                            return null;
-                                        });
-                                    } catch (Throwable ignored) {
-                                    }
-                                    ScriptLog.info("Script speed disabled for this movement (no net progress / oscillation); jumping to free the player and continuing with normal Baritone speed.");
-                                } else if (stallTicks > 0 || speed > 0) {
-                                    break;
-                                }
+                                ScriptLog.info("Movement made no net progress for " + window + " tick(s); stopping so the caller can fall back (speed is not modified).");
+                                break;
                             }
                         }
                     }
@@ -1450,9 +1452,9 @@ public final class PlayerApi implements ScriptHostValue {
                 final boolean wasReached = reached;
                 final boolean wasStarted = started;
                 final boolean wasStoppedAtSand = stoppedAtSand;
-                // Cleanup must run even when the runtime was cancelled mid-walk: the old cleanup
-                // went through callOnClient (which throws when cancelled), leaving Baritone walking
-                // and its allowBreak/allowPlace settings changed.
+                // Cleanup must run even when the runtime was cancelled mid-walk: callOnClient
+                // throws when cancelled, which would leave Baritone walking and its
+                // allowBreak/allowPlace settings changed.
                 api.runtime().callOnClientCleanup(() -> {
                     if (!wasReached || wasStoppedAtSand) {
                         try {

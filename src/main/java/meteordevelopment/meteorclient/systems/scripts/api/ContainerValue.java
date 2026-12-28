@@ -276,20 +276,19 @@ public final class ContainerValue implements ScriptHostValue {
 
     /**
      * Moves as much of {@code id} as possible from the player inventory into this container:
-     * shift-clicks matching stacks in batches (all clicks of a batch in the same tick, interval 0
-     * between clicks) until the container has no room for the item or the player runs out. The old
-     * implementation capped this at 8 attempts (8 stacks) and slept 2 ticks after each click; a
-     * 27-slot chest/barrel/shulker only ever received 8 stacks per deposit and deposits were slow.
+     * shift-clicks all matching stacks in batches (all clicks of a batch in the same tick, zero
+     * interval between clicks) until the container has no room for the item or the player runs
+     * out, then waits for the server to apply the batch and repeats if stacks remain.
      */
     private long deposit(String id) {
         api.runtime().checkCancelled();
         long moved = 0;
         int idleRounds = 0;
-        // Every round shift-clicks ALL matching inventory stacks in the same client tick, i.e. the
-        // interval between shift-clicks is 0 ticks (the old loop slept 2 ticks after every single
-        // click). The server processes the batch in order: it fills the container until it is full
-        // and ignores the rest. We then wait for the server to apply the batch and repeat if some
-        // stacks are left (for example a double chest with room for many stacks or a laggy batch).
+        // Every round shift-clicks ALL matching inventory stacks in the same client tick (zero
+        // interval between clicks). The server processes the batch in order: it fills the
+        // container until it is full and ignores the rest. We then wait for the server to apply
+        // the batch and repeat if some stacks are left (for example a double chest with room for
+        // many stacks or a laggy batch).
         int maxRounds = 8;
         for (int round = 0; round < maxRounds && idleRounds < 2; round++) {
             api.runtime().checkCancelled();

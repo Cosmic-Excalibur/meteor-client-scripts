@@ -5,7 +5,10 @@
   "plugin": "meteordevelopment.meteorclient.MixinPlugin",
   "client": [
     "ComeCommandMixin",
-    "MovementStepMixin"
+    "CustomGoalProcessMixin",
+    "MovementStepMixin",
+    "PathingBehaviorMixin",
+    "PathExecutorSpeedMixin"
   ],
   "injectors": {
     "defaultRequire": 1

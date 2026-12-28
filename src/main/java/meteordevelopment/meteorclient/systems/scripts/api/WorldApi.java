@@ -692,10 +692,11 @@ public final class WorldApi implements ScriptHostValue {
                 // while the remaining durability is at least minDurability, so breaking it can
                 // take the tool to minDurability - 1 (the "just below threshold" stop point), but
                 // once the remaining durability is below minDurability no further block is
-                // started. The script reads durability once per worst-case-safe chunk (mine at
-                // most remaining - (minDurability - 1) blocks) and re-reads at chunk boundaries;
-                // this per-block check is the second line of defence against unlucky Unbreaking
-                // streaks and mid-batch slot changes.
+                // started. The script splits a batch into worst-case-safe sub-batches and re-reads
+                // durability after each sub-batch; the host additionally enforces a per-call
+                // worst-case budget (remaining - (minDurability - 1)) and re-checks the tool before
+                // every block, so a stale client durability value or a same-tick follow-up block
+                // cannot start a block past the threshold.
                 if (max <= 0 || max - stack.getDamage() < minDurability) return false;
             }
             return true;
@@ -788,6 +789,8 @@ public final class WorldApi implements ScriptHostValue {
         private long failed;
         private long unsafe;
         private boolean toolLost;
+        private int durabilityBudget = -1;
+        private int startedBlocks;
         private final List<Object> failedPositions = new ArrayList<>();
         private final List<Object> unsafePositions = new ArrayList<>();
 
@@ -805,6 +808,31 @@ public final class WorldApi implements ScriptHostValue {
         private boolean isTarget(BlockPos pos, ClientWorld w) {
             BlockState state = w.getBlockState(pos);
             return state != null && !state.isAir() && Registries.BLOCK.getId(state.getBlock()).toString().equals(targetId);
+        }
+
+        /**
+         * Worst-case budget for this mining call: each started block may cost 1 durability and a
+         * block may be started while remaining durability is at least minDurability. Starting more
+         * than remaining - (minDurability - 1) blocks could therefore take the tool below
+         * minDurability - 1 if the client-side durability value is stale. The script already chunks
+         * batches and re-reads durability between chunks; this per-call budget is a second line of
+         * defence (equivalent to what the script does, but independent of client sync inside one
+         * call). The initial remaining durability is captured once per call, so Unbreaking cannot
+         * reduce the budget below worst-case safety.
+         */
+        private void initDurabilityBudget(ClientPlayerEntity p) {
+            if (durabilityBudget >= 0) return;
+            if (toolSpec == null || toolSpec.minDurability() <= 0) {
+                durabilityBudget = Integer.MAX_VALUE;
+                return;
+            }
+            ItemStack stack = p.getMainHandStack();
+            if (stack == null || stack.isEmpty() || stack.getMaxDamage() <= 0) {
+                durabilityBudget = 0;
+                return;
+            }
+            int remaining = stack.getMaxDamage() - stack.getDamage();
+            durabilityBudget = Math.max(0, remaining - (toolSpec.minDurability() - 1));
         }
 
         @Override
@@ -920,9 +948,25 @@ public final class WorldApi implements ScriptHostValue {
                     failedPositions.add(new PosValue(pos));
                     continue;
                 }
+                // Re-check the tool and worst-case durability budget immediately before starting
+                // every block. The top-of-tick check above can be stale when the previous block
+                // broke earlier in this same tick; without this check the next block could start
+                // after the tool already crossed the threshold.
+                if (toolSpec != null && !toolSpec.matches(p.getMainHandStack())) {
+                    toolLost = true;
+                    finish(false, null);
+                    return false;
+                }
+                initDurabilityBudget(p);
+                if (startedBlocks >= durabilityBudget) {
+                    toolLost = true;
+                    finish(false, null);
+                    return false;
+                }
                 Direction face = ScriptValues.directionTowardPlayer(pos);
                 mc.interactionManager.attackBlock(pos, face);
                 mc.interactionManager.updateBlockBreakingProgress(pos, face);
+                startedBlocks++;
                 current = pos;
                 currentStarted = true;
                 currentStartTick = ticks;

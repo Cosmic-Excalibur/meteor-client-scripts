@@ -16,10 +16,10 @@ import net.minecraft.util.math.Vec3d;
  * Movement cleanup shared by script deactivation, errors and {@code player.stopMoving()}.
  *
  * <p>Script movement is driven by Baritone, which keeps walking until its current path is
- * cancelled. Cancelling the script thread alone is not enough (and the old cleanup ran through
- * {@code callOnClient}, which immediately threw once the runtime was cancelled), so deactivation
- * left the player walking. This helper cancels Baritone, clears its forced keys, releases the
- * local movement input and stops horizontal momentum.</p>
+ * cancelled. Cancelling the script thread alone is not enough: cleanup must also cancel
+ * Baritone, clear its forced keys, release local movement input and stop horizontal momentum.
+ * This helper runs synchronously/in cleanup so it still works when the script runtime has
+ * already been cancelled.</p>
  */
 public final class ScriptMovement {
     private ScriptMovement() {}

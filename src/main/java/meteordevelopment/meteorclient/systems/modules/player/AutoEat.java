@@ -167,13 +167,12 @@ public class AutoEat extends Module {
     }
 
     /**
-     * Pauses Baritone while eating. AutoEat only used to pause when Baritone was actually pathing;
-     * when a script is stationary (for example mining a foot column / clearing sand directly via
-     * client calls) Baritone has no running path, so no pause was sent and the script kept fighting
-     * AutoEat over the held slot. Also pause whenever any script is active; Baritone's pause
-     * process then freezes scripts through ScriptBaritoneControl, and the script resumes after
-     * eating. If Baritone is already paused (for example by the user), leave it paused and do not
-     * resume it on stop.
+     * Pauses Baritone while eating, including when a script is stationary (for example mining a
+     * foot column or clearing sand directly via client calls), where Baritone has no running path
+     * but the script could still compete for the held slot. Pause whenever any script is active;
+     * Baritone's pause process freezes scripts through ScriptBaritoneControl and the script
+     * resumes after eating. If Baritone is already paused (for example by the user), leave it
+     * paused and do not resume it on stop.
      */
     private void pauseBaritoneWhileEating() {
         if (!pauseBaritone.get() || wasBaritone) return;
