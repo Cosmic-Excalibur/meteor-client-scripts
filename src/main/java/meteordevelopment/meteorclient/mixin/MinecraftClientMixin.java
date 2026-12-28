@@ -20,6 +20,7 @@ import meteordevelopment.meteorclient.systems.config.Config;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.player.FastUse;
 import meteordevelopment.meteorclient.systems.modules.render.UnfocusedCPU;
+import meteordevelopment.meteorclient.utils.ScreenLayering;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.misc.CPSUtils;
 import meteordevelopment.meteorclient.utils.misc.MeteorStarscript;
@@ -125,7 +126,15 @@ public abstract class MinecraftClientMixin implements IMinecraftClient {
         OpenScreenEvent event = OpenScreenEvent.get(screen);
         MeteorClient.EVENT_BUS.post(event);
 
-        if (event.isCancelled()) info.cancel();
+        if (event.isCancelled()) {
+            info.cancel();
+            return;
+        }
+
+        // Keep an open Meteor GUI on top when a container/inventory screen is opened underneath.
+        // MeteorClient.mc is assigned in this class's <init> TAIL; vanilla calls setScreen earlier in
+        // the constructor on a normal launch, so skip layering until the client is initialized.
+        if (MeteorClient.mc != null && ScreenLayering.interceptSetScreen(screen)) info.cancel();
     }
 
     @Inject(method = "doItemUse", at = @At(value = "INVOKE", target = "Lnet/minecraft/item/ItemStack;isItemEnabled(Lnet/minecraft/resource/featuretoggle/FeatureSet;)Z"), locals = LocalCapture.CAPTURE_FAILHARD)

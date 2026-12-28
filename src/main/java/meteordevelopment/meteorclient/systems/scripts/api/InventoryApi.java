@@ -24,7 +24,9 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Identifier;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
@@ -244,6 +246,16 @@ public final class InventoryApi implements ScriptHostValue {
                 String id = wantedId(args.get(0), "inv.canAccept");
                 return api.client(() -> spaceFor(id) > 0);
             };
+            case "compact", "merge" -> (ScriptNativeFunction) (args, c) -> {
+                if (args.isEmpty()) throw new ScriptRuntimeError("inv.compact(itemId) expects an item id");
+                String id = wantedId(args.get(0), "inv.compact");
+                return compact(id);
+            };
+            case "dropLeast" -> (ScriptNativeFunction) (args, c) -> {
+                if (args.isEmpty()) throw new ScriptRuntimeError("inv.dropLeast(itemId) expects an item id");
+                String id = wantedId(args.get(0), "inv.dropLeast");
+                return dropLeast(id);
+            };
             case "dropSlot" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.isEmpty()) throw new ScriptRuntimeError("inv.dropSlot(index, all?) expects an inventory index");
                 int index = ScriptValues.toInt(args.get(0), "inv.dropSlot(index)");
@@ -256,7 +268,7 @@ public final class InventoryApi implements ScriptHostValue {
                 boolean all = args.size() <= 1 || ScriptValues.truthy(args.get(1));
                 return dropItem(id, all);
             };
-            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on inv (available: size(), slots(), get(), find(), findHotbar(), findInventory(), findAll(), count(), held(), offhandItem(), heldSlot(), select(), swap(), moveToHotbar(), hold(), bestToolFor(), equipArmor(), armor(), armorSlots(), freeSlots(), emptySlots(), isFull(), spaceFor(), canAccept(), dropSlot(), drop())");
+            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on inv (available: size(), slots(), get(), find(), findHotbar(), findInventory(), findAll(), count(), held(), offhandItem(), heldSlot(), select(), swap(), moveToHotbar(), hold(), bestToolFor(), equipArmor(), armor(), armorSlots(), freeSlots(), emptySlots(), isFull(), spaceFor(), canAccept(), compact(), dropLeast(), dropSlot(), drop())");
         };
     }
 
@@ -313,6 +325,7 @@ public final class InventoryApi implements ScriptHostValue {
             // PlayerScreenHandler: slot 5 = helmet (raw 39), 6 = chestplate (38), 7 = leggings (37), 8 = boots (36)
             return 44 - index;
         }
+        if (index == 40) return SlotUtils.OFFHAND;
         return SlotUtils.indexToId(index);
     }
 
@@ -454,7 +467,10 @@ public final class InventoryApi implements ScriptHostValue {
 
                 int maxDamage = stack.getMaxDamage();
                 int remaining = maxDamage <= 0 ? Integer.MAX_VALUE : maxDamage - stack.getDamage();
-                if (maxDamage > 0 && remaining < Math.max(1, minDurability)) continue;
+                // minDurability is the minimum remaining durability the tool is allowed to reach:
+                // require remaining > minDurability (default 1), so the selected tool can mine at
+                // least one block and stop at minDurability without going below it.
+                if (maxDamage > 0 && remaining <= Math.max(0, minDurability)) continue;
 
                 float speed = stack.getMiningSpeedMultiplier(state);
                 if (speed > bestSpeed || (speed == bestSpeed && remaining > bestRemaining)) {
@@ -511,6 +527,122 @@ public final class InventoryApi implements ScriptHostValue {
             }
             return false;
         }));
+    }
+
+    /**
+     * Merges all matching stacks in the 0..35 player inventory into as few stacks as possible.
+     * Only stack counts are moved (via PICKUP clicks); no items are dropped. The 2x2 crafting
+     * grid/result, offhand and armor slots are not touched. Returns {before, after, freed} where
+     * before/after are the number of matching stacks and freed is the number of freed slots.
+     */
+    private Object compact(String id) {
+        int before = api.client(() -> {
+            ensurePlayerHandler();
+            int n = 0;
+            for (int i = 0; i <= 35; i++) if (matches(stackAt(i), id)) n++;
+            return n;
+        });
+
+        for (int guard = 0; guard < 24; guard++) {
+            int[] move = api.client(() -> {
+                ensurePlayerHandler();
+                ItemStack source = null;
+                int sourceSlot = -1;
+                int targetSlot = -1;
+                int targetSpace = 0;
+                for (int i = 0; i <= 35; i++) {
+                    ItemStack st = stackAt(i);
+                    if (!matches(st, id)) continue;
+                    if (source == null || st.getCount() < source.getCount()) {
+                        source = st;
+                        sourceSlot = i;
+                    }
+                }
+                if (source == null) return null;
+                // Prefer filling the fullest stack that still has room, to minimize the number of stacks.
+                int bestCount = -1;
+                for (int i = 0; i <= 35; i++) {
+                    if (i == sourceSlot) continue;
+                    ItemStack st = stackAt(i);
+                    if (st.isEmpty() || !ScriptValues.itemId(st).equals(id)) continue;
+                    int space = Math.max(0, st.getMaxCount() - st.getCount());
+                    if (space > 0 && st.getCount() > bestCount) {
+                        bestCount = st.getCount();
+                        targetSlot = i;
+                        targetSpace = space;
+                    }
+                }
+                if (targetSlot < 0) return null;
+                // If the only possible source is already full, there is nothing to move.
+                return new int[]{sourceSlot, targetSlot, targetSpace};
+            });
+            if (move == null) break;
+
+            int sourceSlot = move[0];
+            int targetSlot = move[1];
+            final int sSlot = sourceSlot;
+            final int tSlot = targetSlot;
+            api.client(() -> {
+                ensurePlayerHandler();
+                click(handlerSlot(sSlot), 0, SlotActionType.PICKUP);
+                click(handlerSlot(tSlot), 0, SlotActionType.PICKUP);
+                for (int i = 0; i < 3 && !player().currentScreenHandler.getCursorStack().isEmpty(); i++) {
+                    click(handlerSlot(sSlot), 0, SlotActionType.PICKUP);
+                }
+                return null;
+            });
+            api.runtime().sleepTicks(2);
+        }
+
+        int after = api.client(() -> {
+            ensurePlayerHandler();
+            for (int i = 0; i < 3 && !player().currentScreenHandler.getCursorStack().isEmpty(); i++) {
+                // Safety: never leave an item on the cursor after merging.
+                int dest = -1;
+                for (int j = 0; j <= 35; j++) if (stackAt(j).isEmpty()) { dest = j; break; }
+                if (dest < 0) break;
+                click(handlerSlot(dest), 0, SlotActionType.PICKUP);
+            }
+            int n = 0;
+            for (int i = 0; i <= 35; i++) if (matches(stackAt(i), id)) n++;
+            return n;
+        });
+
+        int freeAfter = api.client(() -> {
+            int n = 0;
+            for (int i = 0; i <= 35; i++) if (stackAt(i).isEmpty()) n++;
+            return n;
+        });
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("before", (long) before);
+        result.put("after", (long) after);
+        result.put("freed", (long) Math.max(0, before - after));
+        result.put("freeSlots", (long) freeAfter);
+        return result;
+    }
+
+    /** Drops the whole least-count matching stack in 0..35. Returns {slot, count} or null. */
+    private Object dropLeast(String id) {
+        Integer slot = api.client(() -> {
+            ensurePlayerHandler();
+            int best = -1;
+            int bestCount = Integer.MAX_VALUE;
+            for (int i = 0; i <= 35; i++) {
+                ItemStack st = stackAt(i);
+                if (matches(st, id) && st.getCount() < bestCount) {
+                    bestCount = st.getCount();
+                    best = i;
+                }
+            }
+            return best;
+        });
+        if (slot == null || slot < 0) return null;
+        int count = api.client(() -> stackAt(slot).getCount());
+        dropSlot(slot, true);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("slot", (long) slot);
+        result.put("count", (long) count);
+        return result;
     }
 
     private Object dropSlot(int index, boolean all) {

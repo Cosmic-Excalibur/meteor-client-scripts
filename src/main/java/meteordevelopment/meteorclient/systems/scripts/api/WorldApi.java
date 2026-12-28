@@ -29,6 +29,7 @@ import net.minecraft.entity.FallingBlockEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.registry.Registries;
+import net.minecraft.resource.DefaultResourcePack;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
@@ -273,13 +274,16 @@ public final class WorldApi implements ScriptHostValue {
                 if (args.size() < 2) throw new ScriptRuntimeError("world.seedBiome(pos, seed) expects a position and a seed");
                 BlockPos pos = ScriptValues.toBlockPos(args.get(0), "world.seedBiome");
                 long seed = ScriptValues.toLong(args.get(1), "world.seedBiome(seed)");
-                return api.client(() -> SeedBiomeMap.biomeAt(seed, pos.getX(), pos.getY(), pos.getZ()));
+                DefaultResourcePack pack = seedDataPack();
+                // Pure seed/biome calculation runs on the script worker thread, not the render thread.
+                return SeedBiomeMap.biomeAt(pack, seed, pos.getX(), pos.getY(), pos.getZ());
             };
             case "isDesert" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.size() < 2) throw new ScriptRuntimeError("world.isDesert(pos, seed) expects a position and a seed");
                 BlockPos pos = ScriptValues.toBlockPos(args.get(0), "world.isDesert");
                 long seed = ScriptValues.toLong(args.get(1), "world.isDesert(seed)");
-                return api.client(() -> SeedBiomeMap.isDesertAt(seed, pos.getX(), pos.getY(), pos.getZ()));
+                DefaultResourcePack pack = seedDataPack();
+                return SeedBiomeMap.isDesertAt(pack, seed, pos.getX(), pos.getY(), pos.getZ());
             };
             case "desertRegion" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.size() < 2) throw new ScriptRuntimeError("world.desertRegion(pos, seed, opts?) expects a position and a seed");
@@ -290,7 +294,10 @@ public final class WorldApi implements ScriptHostValue {
                 int connectDistance = opts.get("connectDistance") != null ? ScriptValues.toInt(opts.get("connectDistance"), "connectDistance") : 64;
                 int maxCells = opts.get("maxCells") != null ? ScriptValues.toInt(opts.get("maxCells"), "maxCells") : 4000;
                 int y = opts.get("y") != null ? ScriptValues.toInt(opts.get("y"), "y") : 256;
-                return api.client(() -> SeedBiomeMap.desertRegion(seed, pos.getX(), pos.getZ(), y, cellSize, connectDistance, maxCells));
+                DefaultResourcePack pack = seedDataPack();
+                // The flood-fill/biome sampling runs on the script worker thread (with a region cache),
+                // so enabling the script no longer freezes the render thread.
+                return SeedBiomeMap.desertRegion(pack, seed, pos.getX(), pos.getZ(), y, cellSize, connectDistance, maxCells);
             };
             case "surfaceY" -> (ScriptNativeFunction) (args, c) -> {
                 int x, z;
@@ -318,7 +325,15 @@ public final class WorldApi implements ScriptHostValue {
             };
             case "escapeInfo" -> (ScriptNativeFunction) (args, c) -> {
                 Map<String, Object> opts = args.isEmpty() ? Map.of() : options(args.get(0), "world.escapeInfo(opts)");
-                return api.client(() -> escapeInfo(opts));
+                return api.client(() -> {
+                    long t0 = System.nanoTime();
+                    Map<String, Object> result = escapeInfo(opts);
+                    if (Boolean.getBoolean("traversal.debug")) {
+                        long ms = (System.nanoTime() - t0) / 1_000_000L;
+                        if (ms >= 4) System.out.println("[WorldApi] escapeInfo took " + ms + " ms on " + Thread.currentThread().getName());
+                    }
+                    return result;
+                });
             };
             case "hasReachableSand" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.isEmpty()) throw new ScriptRuntimeError("world.hasReachableSand(reach) expects a reach distance");
@@ -330,8 +345,22 @@ public final class WorldApi implements ScriptHostValue {
                 if (args.size() < 2) throw new ScriptRuntimeError("world.surfaceSand(minPos, maxPos) expects 2 positions");
                 BlockPos min = ScriptValues.toBlockPos(args.get(0), "world.surfaceSand(min)");
                 BlockPos max = ScriptValues.toBlockPos(args.get(1), "world.surfaceSand(max)");
-                List<Map<String, Object>> columns = api.client(() -> surfaceSandColumns(min, max));
-                return new ArrayList<Object>(columns);
+                // Surface sand scanning is tick-sliced: each client tick processes a small time
+                // budget and the script worker waits for completion. This avoids a long render-thread
+                // freeze when the script is enabled or when it starts a new search scan.
+                int x0 = Math.min(min.getX(), max.getX()), x1 = Math.max(min.getX(), max.getX());
+                int z0 = Math.min(min.getZ(), max.getZ()), z1 = Math.max(min.getZ(), max.getZ());
+                long area = (long) (x1 - x0 + 1) * (z1 - z0 + 1);
+                if (area > 262_144L) throw new ScriptRuntimeError("surfaceSand area is too large (" + area + " columns, max 262144)");
+                CompletableFuture<List<Map<String, Object>>> future = new CompletableFuture<>();
+                ScriptRuntime runtime = api.runtime();
+                ScriptClientTasks.add(new SurfaceSandTask(runtime, x0, x1, z0, z1, Math.min(min.getY(), max.getY()), Math.max(min.getY(), max.getY()), future));
+                while (!future.isDone()) {
+                    runtime.checkCancelled();
+                    runtime.sleepMillis(2);
+                }
+                runtime.checkCancelled();
+                return new ArrayList<Object>(future.getNow(List.of()));
             };
             case "reachableSand" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.isEmpty()) throw new ScriptRuntimeError("world.reachableSand(reach, opts?) expects a reach distance");
@@ -410,11 +439,12 @@ public final class WorldApi implements ScriptHostValue {
                 double maxY = opts.get("maxY") instanceof Number n ? n.doubleValue() : 1.5;
                 int radius = opts.get("radius") instanceof Number n ? n.intValue() : 24;
                 int maxNodes = opts.get("maxNodes") instanceof Number n ? n.intValue() : 12000;
+                boolean geodesic = opts.get("geodesic") != null && ScriptValues.toStrictBool(opts.get("geodesic"), "world.walkRoute.geodesic");
                 if (maxDetour < 1.0 || maxDetour > 4.0) throw new ScriptRuntimeError("world.walkRoute: maxDetour must be 1.0..4.0");
-                if (maxY < 0 || maxY > 4) throw new ScriptRuntimeError("world.walkRoute: maxY must be 0..4");
-                if (radius < 1 || radius > 48) throw new ScriptRuntimeError("world.walkRoute: radius must be 1..48");
+                if (maxY < 0 || maxY > 64) throw new ScriptRuntimeError("world.walkRoute: maxY must be 0..64");
+                if (radius < 1 || radius > 128) throw new ScriptRuntimeError("world.walkRoute: radius must be 1..128");
                 if (maxNodes < 100 || maxNodes > 50000) throw new ScriptRuntimeError("world.walkRoute: maxNodes must be 100..50000");
-                return api.client(() -> walkRoute(world(), from, to, maxDetour, maxY, radius, maxNodes));
+                return api.client(() -> walkRoute(world(), from, to, maxDetour, maxY, radius, maxNodes, geodesic));
             };
             case "containersNear" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.isEmpty()) throw new ScriptRuntimeError("world.containersNear(pos, radius?) expects a position");
@@ -552,6 +582,7 @@ public final class WorldApi implements ScriptHostValue {
             case "useBlock", "interact" -> (ScriptNativeFunction) (args, c) -> useBlock(args);
             case "useOn" -> (ScriptNativeFunction) (args, c) -> useOn(args);
             case "placeBlock" -> (ScriptNativeFunction) (args, c) -> placeBlock(args);
+            case "placeBatch", "placeBlocks" -> (ScriptNativeFunction) (args, c) -> placeBatch(args);
             case "attack", "leftClick" -> (ScriptNativeFunction) (args, c) -> attackBlock(args);
             case "mine", "breakBlock" -> (ScriptNativeFunction) (args, c) -> mine(args);
             case "mineBatch", "breakBlocks" -> (ScriptNativeFunction) (args, c) -> mineBatch(args);
@@ -565,7 +596,7 @@ public final class WorldApi implements ScriptHostValue {
                 });
                 return null;
             };
-            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on world (available: dimension, difficulty, timeOfDay, gameTime, day, weather, raining, thundering, tps, clientTps, ping, fps, biome(), seedBiome(), isDesert(), desertRegion(), surfaceY(), surfaceSand(), isSafeToMine(), escapeInfo(), isExposedSurface(), hasReachableSand(), reachableSand(), light(), chunkLoaded(), waitChunk(), block(), blockId(), hasBlock(), findBlocks(), walkRoute(), containersNear(), entities(), entitiesNear(), entitiesOfType(), nearestEntity(), players(), nearestPlayer(), itemDrops(), useBlock(), useOn(), placeBlock(), attack(), mine(), mineBatch(), attackEntity(), interactEntity(), useItem(), stopUsingItem())");
+            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on world (available: dimension, difficulty, timeOfDay, gameTime, day, weather, raining, thundering, tps, clientTps, ping, fps, biome(), seedBiome(), isDesert(), desertRegion(), surfaceY(), surfaceSand(), isSafeToMine(), escapeInfo(), isExposedSurface(), hasReachableSand(), reachableSand(), light(), chunkLoaded(), waitChunk(), block(), blockId(), hasBlock(), findBlocks(), walkRoute(), containersNear(), entities(), entitiesNear(), entitiesOfType(), nearestEntity(), players(), nearestPlayer(), itemDrops(), useBlock(), useOn(), placeBlock(), attack(), mine(), mineBatch(), attackEntity(), interactEntity(), useItem(), stopUsingItem(), placeBatch())");
         };
     }
 
@@ -611,6 +642,14 @@ public final class WorldApi implements ScriptHostValue {
                 () -> mc.interactionManager.interactBlock(player(), hand, hitResult(pos, face)));
             if (result.isAccepted()) player().swingHand(hand);
             return result != net.minecraft.util.ActionResult.FAIL;
+        });
+    }
+
+    /** Captures the vanilla data pack on the client thread, then returns so seed math can run off-thread. */
+    private DefaultResourcePack seedDataPack() {
+        return api.client(() -> {
+            if (mc.world == null || mc.player == null) throw new ScriptRuntimeError("Not in a world");
+            return mc.getDefaultResourcePack();
         });
     }
 
@@ -662,6 +701,309 @@ public final class WorldApi implements ScriptHostValue {
         });
     }
 
+    /**
+     * Places up to 128 blocks sequentially with a single script call, verifying each target before
+     * moving on. Existing non-replaceable blocks are skipped; blocks already equal to {@code id} are
+     * reported as existing. Returns {placed, existing, skipped, failed} lists of [x,y,z].
+     */
+    private Object placeBatch(List<Object> args) {
+        if (args.isEmpty()) throw new ScriptRuntimeError("world.placeBatch(positions, opts?) expects a list of positions");
+        List<Object> raw = ScriptValues.toList(args.get(0), "world.placeBatch(positions)");
+        if (raw.size() > 128) throw new ScriptRuntimeError("world.placeBatch: too many positions (" + raw.size() + ", max 128)");
+        Map<String, Object> opts = args.size() > 1 ? options(args.get(1), "world.placeBatch(opts)") : Map.of();
+
+        String expectedId = opts.get("id") != null ? ScriptValues.normalizeId(String.valueOf(opts.get("id"))) : null;
+        Hand hand = parseHand(opts.get("hand"), "world.placeBatch(hand)");
+        Direction explicit = opts.get("face") != null ? ScriptValues.toDirection(opts.get("face"), "world.placeBatch(face)") : null;
+        boolean sneak = !(opts.get("sneak") instanceof Boolean b) || b;
+        double reach = opts.get("reach") != null ? ScriptValues.toDouble(opts.get("reach"), "world.placeBatch(reach)") : 4.5;
+        if (reach <= 0 || reach > SERVER_BLOCK_REACH) throw new ScriptRuntimeError("world.placeBatch: reach must be > 0 and <= " + SERVER_BLOCK_REACH);
+        int timeoutTicks = opts.get("timeoutTicks") != null ? ScriptValues.toInt(opts.get("timeoutTicks"), "world.placeBatch(timeoutTicks)") : 6;
+        if (timeoutTicks < 2 || timeoutTicks > 40) throw new ScriptRuntimeError("world.placeBatch: timeoutTicks must be 2..40");
+
+        BlockPos[] positions = new BlockPos[raw.size()];
+        for (int i = 0; i < positions.length; i++) positions[i] = ScriptValues.toBlockPos(raw.get(i), "world.placeBatch(positions[" + i + "])");
+
+        ScriptRuntime runtime = api.runtime();
+        if (runtime.isPaused()) runtime.callOnClient(() -> null);
+
+        CompletableFuture<Map<String, Object>> future = new CompletableFuture<>();
+        ScriptClientTasks.add(new PlaceBatchTask(runtime, positions, expectedId, hand, explicit, sneak, reach, timeoutTicks, future));
+        while (!future.isDone()) {
+            runtime.checkCancelled();
+            runtime.sleepMillis(2);
+        }
+        runtime.checkCancelled();
+        return future.getNow(Map.of());
+    }
+
+    /** Tick-sliced loaded-column scan for world.surfaceSand(); keeps each client tick under a small budget. */
+    private final class SurfaceSandTask implements ScriptClientTasks.TickTask {
+        private static final long BUDGET_NANOS = 3_000_000L;
+        private static final int CHECK_EVERY = 48;
+
+        private final ScriptRuntime runtime;
+        private final int x0, x1, z0, z1, minY, maxY;
+        private final CompletableFuture<List<Map<String, Object>>> future;
+        private final List<int[]> columnsToScan = new ArrayList<>();
+        private final List<Object> results = new ArrayList<>();
+        private long startedNanos;
+        private int ticks;
+        private int index;
+        private long maxTickWorkNanos;
+        private boolean completed;
+        private int sandColumns;
+
+        SurfaceSandTask(ScriptRuntime runtime, int x0, int x1, int z0, int z1, int minY, int maxY, CompletableFuture<List<Map<String, Object>>> future) {
+            this.runtime = runtime;
+            this.x0 = x0; this.x1 = x1; this.z0 = z0; this.z1 = z1;
+            this.minY = minY; this.maxY = maxY;
+            this.future = future;
+        }
+
+        private void buildScanList(ClientWorld w) {
+            // Only columns in currently loaded chunks can contain visible sand; skip unloaded chunks
+            // instead of testing every column in the configured square.
+            for (int cx = x0 >> 4; cx <= x1 >> 4; cx++) {
+                for (int cz = z0 >> 4; cz <= z1 >> 4; cz++) {
+                    if (!w.getChunkManager().isChunkLoaded(cx, cz)) continue;
+                    int ax = Math.max(x0, cx << 4), bx = Math.min(x1, (cx << 4) + 15);
+                    int az = Math.max(z0, cz << 4), bz = Math.min(z1, (cz << 4) + 15);
+                    for (int x = ax; x <= bx; x++) {
+                        for (int z = az; z <= bz; z++) columnsToScan.add(new int[]{x, z});
+                    }
+                }
+            }
+        }
+
+        private void complete() {
+            List<Map<String, Object>> out = new ArrayList<>();
+            // Results were appended in column order; convert the SandColumn runs to script maps.
+            for (Object o : results) {
+                @SuppressWarnings("unchecked")
+                List<SandColumn> cols = (List<SandColumn>) o;
+                for (SandColumn c : cols) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("x", (long) c.x);
+                    m.put("z", (long) c.z);
+                    m.put("topY", (long) c.topY);
+                    m.put("bottomY", (long) c.bottomY);
+                    m.put("count", (long) (c.topY - c.bottomY + 1));
+                    m.put("top", new PosValue(new BlockPos(c.x, c.topY, c.z)));
+                    out.add(m);
+                }
+            }
+            sandColumns = out.size();
+            if (!future.isDone()) future.complete(out);
+        }
+
+        @Override
+        public boolean tick() {
+            if (future.isDone()) return false;
+            if (runtime.isCancelled() || runtime.isFinished()) {
+                if (!future.isDone()) future.completeExceptionally(new ScriptRuntimeError("Script stopped while scanning surface sand"));
+                return false;
+            }
+            if (runtime.isPaused()) return true;
+
+            ClientWorld w = mc.world;
+            if (w == null || mc.player == null) {
+                if (!future.isDone()) future.complete(List.of());
+                return false;
+            }
+            long tickStart = System.nanoTime();
+            try {
+                if (startedNanos == 0) {
+                    startedNanos = System.nanoTime();
+                    buildScanList(w);
+                }
+                ticks++;
+                long deadline = System.nanoTime() + BUDGET_NANOS;
+                while (index < columnsToScan.size()) {
+                    int[] c = columnsToScan.get(index++);
+                    results.add(findEligibleSandRuns(w, c[0], c[1], minY, maxY));
+                    if (index % CHECK_EVERY == 0 && System.nanoTime() >= deadline) return true;
+                }
+                complete();
+                completed = true;
+                return false;
+            } finally {
+                long work = System.nanoTime() - tickStart;
+                if (work > maxTickWorkNanos) maxTickWorkNanos = work;
+                if (completed && Boolean.getBoolean("traversal.debug")) {
+                    long wallMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+                    System.out.println("[WorldApi] surfaceSand: " + columnsToScan.size() + " loaded columns -> " + sandColumns + " sand columns, wall=" + wallMs + " ms over " + ticks + " tick(s), maxTickWork=" + String.format(java.util.Locale.ROOT, "%.2f", maxTickWorkNanos / 1_000_000.0) + " ms (budget=" + (BUDGET_NANOS / 1_000_000L) + " ms)");
+                }
+            }
+        }
+    }
+
+    private final class PlaceBatchTask implements ScriptClientTasks.TickTask {
+        private final ScriptRuntime runtime;
+        private final BlockPos[] positions;
+        private final String expectedId;
+        private final Hand hand;
+        private final Direction explicitFace;
+        private final boolean sneak;
+        private final double reach;
+        private final int timeoutTicks;
+        private final CompletableFuture<Map<String, Object>> future;
+
+        private final List<Object> placed = new ArrayList<>();
+        private final List<Object> existing = new ArrayList<>();
+        private final List<Object> skipped = new ArrayList<>();
+        private final List<Object> failed = new ArrayList<>();
+
+        private int index;
+        private boolean waiting;
+        private boolean retried;
+        private long waitStart;
+        private long ticks;
+
+        PlaceBatchTask(ScriptRuntime runtime, BlockPos[] positions, String expectedId, Hand hand, Direction explicitFace, boolean sneak,
+                       double reach, int timeoutTicks, CompletableFuture<Map<String, Object>> future) {
+            this.runtime = runtime;
+            this.positions = positions;
+            this.expectedId = expectedId;
+            this.hand = hand;
+            this.explicitFace = explicitFace;
+            this.sneak = sneak;
+            this.reach = reach;
+            this.timeoutTicks = timeoutTicks;
+            this.future = future;
+        }
+
+        private static List<Object> coords(BlockPos pos) {
+            List<Object> out = new ArrayList<>(3);
+            out.add((long) pos.getX());
+            out.add((long) pos.getY());
+            out.add((long) pos.getZ());
+            return out;
+        }
+
+        private void complete() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("placed", new ArrayList<>(placed));
+            result.put("existing", new ArrayList<>(existing));
+            result.put("skipped", new ArrayList<>(skipped));
+            result.put("failed", new ArrayList<>(failed));
+            if (!future.isDone()) future.complete(result);
+        }
+
+        private boolean targetDone(ClientWorld w, BlockPos pos) {
+            BlockState state = w.getBlockState(pos);
+            if (expectedId != null) return ScriptValues.blockId(state.getBlock()).equals(expectedId);
+            return !state.isAir();
+        }
+
+        private boolean clickSupport(ClientWorld w, BlockPos pos) {
+            Direction[] order = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, Direction.UP};
+            for (Direction toNeighbor : order) {
+                if (explicitFace != null && toNeighbor != explicitFace) continue;
+                BlockPos support = pos.offset(toNeighbor);
+                if (!isLoaded(support)) continue;
+                BlockState supportState = w.getBlockState(support);
+                if (supportState.isAir() || supportState.getFluidState().isEmpty() && supportState.isReplaceable()) continue;
+                if (supportState.getCollisionShape(w, support).isEmpty()) continue;
+                if (player().getEyePos().squaredDistanceTo(Vec3d.ofCenter(support)) > 5.4 * 5.4) continue;
+
+                Direction clickFace = toNeighbor.getOpposite();
+                try {
+                    var result = SneakUtils.callWithSneak(sneak,
+                        () -> mc.interactionManager.interactBlock(player(), hand, hitResult(support, clickFace)));
+                    if (result.isAccepted()) player().swingHand(hand);
+                    if (result != net.minecraft.util.ActionResult.FAIL) return true;
+                } catch (Throwable ignored) {
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean tick() {
+            if (future.isDone()) return false;
+
+            if (runtime.isCancelled() || runtime.isFinished()) {
+                if (!future.isDone()) future.completeExceptionally(new ScriptRuntimeError("Script stopped while placing blocks"));
+                return false;
+            }
+
+            ClientWorld w = mc.world;
+            ClientPlayerEntity p = mc.player;
+            if (w == null || p == null || p.isDead()) {
+                complete();
+                return false;
+            }
+            if (runtime.isPaused()) return true;
+
+            ticks++;
+
+            while (index < positions.length) {
+                BlockPos pos = positions[index];
+
+                if (waiting) {
+                    if (targetDone(w, pos)) {
+                        placed.add(coords(pos));
+                        index++;
+                        waiting = false;
+                        retried = false;
+                        continue;
+                    }
+                    if (ticks - waitStart >= timeoutTicks) {
+                        if (!retried && clickSupport(w, pos)) {
+                            retried = true;
+                            waitStart = ticks;
+                            return true;
+                        }
+                        failed.add(coords(pos));
+                        index++;
+                        waiting = false;
+                        retried = false;
+                        continue;
+                    }
+                    return true;
+                }
+
+                if (!isLoaded(pos)) {
+                    failed.add(coords(pos));
+                    index++;
+                    continue;
+                }
+
+                BlockState state = w.getBlockState(pos);
+                if (expectedId != null && ScriptValues.blockId(state.getBlock()).equals(expectedId)) {
+                    existing.add(coords(pos));
+                    index++;
+                    continue;
+                }
+                if (!state.isAir() && !state.isReplaceable() && state.getFluidState().isEmpty()) {
+                    skipped.add(coords(pos));
+                    index++;
+                    continue;
+                }
+                if (p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos)) > reach * reach) {
+                    failed.add(coords(pos));
+                    index++;
+                    continue;
+                }
+
+                if (!clickSupport(w, pos)) {
+                    failed.add(coords(pos));
+                    index++;
+                    continue;
+                }
+
+                waiting = true;
+                retried = false;
+                waitStart = ticks;
+                return true;
+            }
+
+            complete();
+            return false;
+        }
+    }
+
     private Object attackBlock(List<Object> args) {
         if (args.isEmpty()) throw new ScriptRuntimeError("world.attack(pos, opts?) expects a position");
         BlockPos pos = ScriptValues.toBlockPos(args.get(0), "world.attack");
@@ -688,16 +1030,15 @@ public final class WorldApi implements ScriptHostValue {
             if (efficiency > 0 && EnchantmentHelper.getLevel(Enchantments.EFFICIENCY, stack) < efficiency) return false;
             if (minDurability > 0) {
                 int max = stack.getMaxDamage();
-                // The threshold is crossed by at most the final block. A block may be started
-                // while the remaining durability is at least minDurability, so breaking it can
-                // take the tool to minDurability - 1 (the "just below threshold" stop point), but
-                // once the remaining durability is below minDurability no further block is
-                // started. The script splits a batch into worst-case-safe sub-batches and re-reads
-                // durability after each sub-batch; the host additionally enforces a per-call
-                // worst-case budget (remaining - (minDurability - 1)) and re-checks the tool before
-                // every block, so a stale client durability value or a same-tick follow-up block
-                // cannot start a block past the threshold.
-                if (max <= 0 || max - stack.getDamage() < minDurability) return false;
+                // minDurability is the minimum remaining durability the tool is allowed to reach.
+                // A block may only be started while the remaining durability is strictly greater
+                // than minDurability, so the final block can take the tool down to minDurability
+                // but never below it. The script splits a batch into worst-case-safe sub-batches
+                // and re-reads durability after each sub-batch; the host additionally enforces a
+                // per-call worst-case budget (remaining - minDurability) and re-checks the tool
+                // before every block, so a stale client durability value or a same-tick follow-up
+                // block cannot start a block past the allowed minimum.
+                if (max <= 0 || max - stack.getDamage() <= minDurability) return false;
             }
             return true;
         }
@@ -706,10 +1047,10 @@ public final class WorldApi implements ScriptHostValue {
     /**
      * Parses {@code opts.toolIds} (string or list of item ids), {@code opts.toolEfficiency}
      * (minimum Efficiency level, default 0 = unchecked) and {@code opts.toolMinDurability}
-     * (durability threshold, default 1: a block may be started while the remaining durability is
-     * at least this value, so the final block can take the tool to minDurability - 1, but no block
-     * is started once the remaining durability is below minDurability). Returns null when no tool
-     * requirement is given.
+     * (minimum remaining durability the tool is allowed to reach, default 1: a block may be
+     * started only while the remaining durability is strictly greater than this value, so the
+     * final block can take the tool to minDurability but never below it; 0 disables the durability
+     * check). Returns null when no tool requirement is given.
      */
     private static ToolSpec parseToolSpec(Map<String, Object> opts, String what) {
         Object rawIds = opts.get("toolIds");
@@ -812,9 +1153,9 @@ public final class WorldApi implements ScriptHostValue {
 
         /**
          * Worst-case budget for this mining call: each started block may cost 1 durability and a
-         * block may be started while remaining durability is at least minDurability. Starting more
-         * than remaining - (minDurability - 1) blocks could therefore take the tool below
-         * minDurability - 1 if the client-side durability value is stale. The script already chunks
+         * block may be started only while the remaining durability is greater than minDurability.
+         * Starting more than remaining - minDurability blocks could therefore take the tool below
+         * minDurability if the client-side durability value is stale. The script already chunks
          * batches and re-reads durability between chunks; this per-call budget is a second line of
          * defence (equivalent to what the script does, but independent of client sync inside one
          * call). The initial remaining durability is captured once per call, so Unbreaking cannot
@@ -832,7 +1173,7 @@ public final class WorldApi implements ScriptHostValue {
                 return;
             }
             int remaining = stack.getMaxDamage() - stack.getDamage();
-            durabilityBudget = Math.max(0, remaining - (toolSpec.minDurability() - 1));
+            durabilityBudget = Math.max(0, remaining - toolSpec.minDurability());
         }
 
         @Override
@@ -1244,23 +1585,31 @@ public final class WorldApi implements ScriptHostValue {
      * between the player feet and the drop and between the end columns must be small
      * ({@code maxY}), and every route step may change the surface height by at most one block.
      * The route is found with Dijkstra over 8-neighbour surface columns within a bounded box
-     * around start/target; only routes no longer than {@code straight * maxDetour} are explored.
-     * Result: {@code ok} (walks are at least as good as the straight line within the detour
-     * limit), {@code reason}, {@code length}, {@code straight}, {@code detour}, {@code yDiff},
-     * {@code vertical}, {@code startTop}, {@code targetTop}, {@code nodes}.</p>
+     * around start/target; only routes no longer than the straight/geodesic distance times
+     * {@code maxDetour} are explored. In geodesic mode the route cost includes vertical steps and
+     * {@code detour}/{@code ok} compare against the 3D start-to-target geodesic distance; the XZ
+     * {@code straight}/{@code detour} fields are still reported for compatibility.
+     * Result: {@code ok} (walks are at least as good as the straight/geodesic line within the detour
+     * limit), {@code reason}, {@code length}, {@code straight}, {@code detour}, {@code geodesic},
+     * {@code geodesicDetour}, {@code yDiff}, {@code vertical}, {@code startTop}, {@code targetTop},
+     * {@code nodes}.</p>
      */
     private static Map<String, Object> walkRoute(ClientWorld w, BlockPos from, BlockPos to,
-                                                 double maxDetour, double maxY, int radius, int maxNodes) {
+                                                 double maxDetour, double maxY, int radius, int maxNodes, boolean geodesic) {
         Map<String, Object> out = new LinkedHashMap<>();
         double startCenterX = from.getX() + 0.5, startCenterZ = from.getZ() + 0.5;
         double targetCenterX = to.getX() + 0.5, targetCenterZ = to.getZ() + 0.5;
         double straight = Math.hypot(targetCenterX - startCenterX, targetCenterZ - startCenterZ);
         if (straight < 0.5) straight = 0.5;
         double yDiff = to.getY() - from.getY();
+        double geodesicDist = Math.hypot(straight, yDiff);
+        if (geodesicDist < 0.5) geodesicDist = 0.5;
         out.put("straight", straight);
+        out.put("geodesic", geodesicDist);
         out.put("yDiff", yDiff);
         out.put("length", -1.0);
         out.put("detour", -1.0);
+        out.put("geodesicDetour", -1.0);
         out.put("vertical", 0);
         out.put("startTop", -1);
         out.put("targetTop", -1);
@@ -1301,7 +1650,8 @@ public final class WorldApi implements ScriptHostValue {
             return out;
         }
 
-        double limit = straight * maxDetour + 0.75;
+        double metricStraight = geodesic ? geodesicDist : straight;
+        double limit = metricStraight * maxDetour + 0.75;
         int margin = 6 + (int) Math.ceil(straight * 0.15);
         if (margin > 12) margin = 12;
         int minX = Math.min(from.getX(), to.getX()) - margin;
@@ -1339,6 +1689,10 @@ public final class WorldApi implements ScriptHostValue {
                 if (ntop == Integer.MIN_VALUE) continue;
                 if (Math.abs(ntop - ctop) > 1) continue;
                 double step = (d[0] != 0 && d[1] != 0) ? 1.41421356237 : 1.0;
+                if (geodesic) {
+                    double dy = ntop - ctop;
+                    step = Math.sqrt(step * step + dy * dy);
+                }
                 double nd = cd + step;
                 if (nd > limit) continue;
                 long nkey = (((long) nx) << 32) ^ (nz & 0xffffffffL);
@@ -1356,14 +1710,18 @@ public final class WorldApi implements ScriptHostValue {
             return out;
         }
         double detour = found / straight;
+        double geodesicDetour = found / geodesicDist;
         out.put("length", found);
         out.put("detour", detour);
-        boolean ok = detour <= maxDetour;
+        out.put("geodesicDetour", geodesicDetour);
+        double usedDetour = geodesic ? geodesicDetour : detour;
+        boolean ok = usedDetour <= maxDetour;
         out.put("ok", ok);
+        String basis = geodesic ? "geodesic " + Math.round(geodesicDist * 100) / 100.0 : "straight " + Math.round(straight * 100) / 100.0;
         if (ok) {
-            out.put("reason", "walkable route " + Math.round(found * 100) / 100.0 + " blocks vs straight " + Math.round(straight * 100) / 100.0 + " (detour " + Math.round(detour * 100) / 100.0 + ")");
+            out.put("reason", "walkable route " + Math.round(found * 100) / 100.0 + " blocks vs " + basis + " (detour " + Math.round(usedDetour * 100) / 100.0 + ")");
         } else {
-            out.put("reason", "walkable route detour " + Math.round(detour * 100) / 100.0 + " exceeds " + maxDetour);
+            out.put("reason", "walkable route detour " + Math.round(usedDetour * 100) / 100.0 + " exceeds " + maxDetour);
         }
         return out;
     }

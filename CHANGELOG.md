@@ -2,55 +2,75 @@
 
 本文件记录 Meteor Client Scripts 的公开版本变更。
 
-## [v0.2.2-alpha] - 2026-12-28
+## [v0.2.3-alpha] - 2026-12-29
 
-本次更新主要改进高速移动与沙漠采集脚本，并同步脚本 API 与文档。
+本次发布以 `desert_sand_collector.mcs` 3.14 为核心，包含夜间庇护所与黎明高跳、存储点列表、Air-Jump 优先游走与高速地面行走、批量合成与放置、界面分层与参数折叠，以及不阻塞界面的种子区域与地表沙扫描。
 
-### 高速移动
+### 夜间庇护所与黎明高跳
 
-- Baritone 继续负责选路与命令；当 Meteor Speed（Vanilla 且关闭 `only-on-ground`）或脚本 `speed` 生效时，宿主按实际速度执行 `#goto` 与脚本移动的自定义目标路径。
-- 转弯、起跳/落点与方块目标精确到达，支持跑酷与下落转向、破坏/放置/Pillar 委托、水/Pillar 让出，以及击退、传送、过期路径与离路后的有界重规划。
-- 用户 Speed 始终优先：Speed Vanilla 下只做同向限流（不超过配置的 Speed，不修改 Speed 设置与垂直物理）；用户未启用 Speed 时，脚本 `speed` 直接驱动；其他 Speed 模式使用后备执行器。
-- 玩家支撑按 0.6 宽碰撞箱计算：可站立范围为相对方块坐标 `-0.3..+1.3`（中心 ±0.8），零重叠贴面不算支撑；落点与起跳使用真实支撑边缘；修复高速下落飞越台阶后的回指与边缘抖动。
-- 脚本 `speed` 对 Baritone 移动支持 `0..30` 方块/秒；直走 `walkTo` 与 Air-Jump 仍为 `0..20`。
-- 可选遥测：启动参数 `-Dtraversal.debug=true` 或环境变量 `TRAVERSAL_DEBUG=1`；`-Dtraversal.debug.file=<path>` 可指定输出文件，默认写入 Meteor 目录下的 `traversal-telemetry.jsonl`。遥测可能包含坐标，分享前请移除。
+- 开启 `avoidNight`（默认关闭）后，主世界沙漠夜间在安全地表触发一次庇护所流程；需要任意颜色的床与 27 砂岩（或 108 沙，用 2×2 合成格制作，每份配方仍产 1 砂岩）。背包有床时比较最近沙兴趣点与最近未访问存储点；无床时只检查存储点并跳过搜索/挖掘。容器先取砂岩，再取沙。
+- 缺口砂岩通过一次批处理合成；自动重试被打断的合成，在背包无空间时合并沙堆、必要时丢最少沙堆、处理立即被捡回的物品，并持续被捡回时移开；合成中按 `E` 打开物品栏不会打断。
+- 从玩家中心向外寻找最近可用床位：只要求床下两格实心支撑、床/玩家/屋顶空间与可站立点，周围缺口或不平不影响选择。床的放置会验证并重试；外壳使用批量放置并验证/重试：最多 27 块砂岩，包含 6 块尽力而为的地面延伸（无支撑缺口跳过）、三层各 6 块墙（地面延伸缺失时由床与下层墙提供支撑）以及辅助块与 2 块屋顶闭合；已有且不可替换的方块跳过。
+- 玩家睡到天亮；提前起床不会中止等待，脚本不会把玩家放回床中。自动入睡失败（例如附近有敌对生物或其它游戏睡眠限制）时，保留庇护所与床，在内部等到天亮，再执行正常的黎明清理；外壳不能覆盖游戏自身的睡眠判定。
+- 天亮后只挖脚本放置的砂岩；使用剩余耐久不低于 `nightPickaxeMinDurability`（默认 100）的镐，否则手挖且无砂岩掉落；随后切换非工具物品挖床，并立即开始拾取，床掉落优先、砂岩其次（挖掘时游戏自动拾取的物品已在背包中）。拾取等待晚生成/空中掉落，允许砂岩叠进已有堆而不要求空位，单个受阻掉落不阻塞其它掉落，并可用 Air-Jump 接近附近台阶、浅坑或受阻掉落；高跳前如有剩余会再试，清理/高跳后还会终检复扫；仍无法拾取的掉落会在聊天栏提示。
+- 任何原因放弃夜间流程时，聊天栏说明原因；脚本拆除自己已放置的床/外壳并拾取掉落物，同一夜不会重复触发，随后继续普通采砂。
+- `dawnHighJump`（默认关闭，在庇护所流程完成后执行）开启时，检查玩家所在列与邻近列是否有开阔天空，临时启用 High Jump（倍率 `dawnJumpMultiplier`，1..12）与 No Fall，以逐 tick 监控的单次跳跃爬升到起点上方 `dawnJumpHeight` 格（32..256；目标上限 y=312）。仅在明确开始下落的窗口后再跳，达到目标高度立即停止，下落过程不跳；落地后恢复临时借用的 High Jump/No Fall 并继续普通采集。
 
-### 宿主 API
+### 存储点与工具
 
-- `player.moveTo` / `player.moveToXZ` 的 `opts.speed` 范围为 **`0..30` 方块/秒**（越界报 `speed must be 0..30 blocks/second (0 = off)`）；脚本移动由 traversal 执行。`player.walkTo`、`player.airJumpTo`、`player.airJumpPickup` 的速度仍为 `0..20`。
-- `player.airJumpPickup` 新增可选 `label`（默认 `"pickup"`，最长 32 字符），用于日志前缀 `AirJump <label>`。
-- Air-Jump 飞行在接近目标时按剩余距离收敛、撞到方块边缘时先爬升、末段平滑视角；`requireGround`、`stuckTicks` 与 Air-Jump 的连续跳跃/恢复节奏按文档规则工作。
-- `world.mine` / `world.mineBatch` 增加耐久保护：按最坏情况（每块最多损失 1 点耐久）限制一次调用能启动的块数，并在每块前复核主手是否匹配以及是否仍高于阈值；具体预算与返回值见 [docs/SCRIPT_API.md](docs/SCRIPT_API.md)。
-- 其余宿主 API（`player.stepHeight`、`world.walkRoute`、`world.itemDrops`、`container`、`modules` 借用、`self`/`params`、`os`/`http`/`json`/`items`/`cache` 等）按 [docs/SCRIPT_API.md](docs/SCRIPT_API.md) 提供。
+- 存储点由 `depositPoints` 坐标列表配置（最多 16 个）。卸货与缺铲搜索使用最近的存储点；夜间获取材料时按由近到远访问该流程中未访问的存储点。`depositRadius` 以所选存储点为 3D 中心筛选容器；已存满容器会被记住并在后续卸货时跳过，不属于当前候选的容器会被遗忘。
+- 背包满触发卸货时，若触发位置附近仍有未拾取沙掉落物，卸货后返回该位置继续拾取（即使离开期间区块卸载），完成后再恢复搜索。
+- `searchShovelAtStorage`：背包无可用铲时前往最近存储点，从选中容器取可用铲，与背包中的不适用铲交换，或放入空位。`useJesus` 可借用 Jesus；已激活的 Jesus 始终会被使用。
+- 铲子优先级：主手 → 快捷栏（只切格）→ 背包 → 最近存储点；要求效率 V 钻石/下界合金铲，且剩余耐久大于 `minDurability`。
 
-### `desert_sand_collector.mcs`
+### 游走与 Air-Jump
 
-- **新增 `roamWalkFirst`（bool，默认 `true`）**：复杂游走路线先尝试 Baritone/traversal 行走，失败后再使用 Air-Jump 飞行；设为 `false` 时优先 Air-Jump。简单/可步行路线（绕行 ≤1.6 倍直线、落差 ≤1.5）仍直接步行。
-- **`speed` 支持 `0..30` 方块/秒**：Baritone/traversal 移动使用完整范围；短距直走与 Air-Jump 截到 `20`；不影响挖矿与挖沙柱。
-- **耐久保护**：每个方块按最多损失 1 点耐久估计，按最坏情况拆分安全子批，并在子批之间等服务器同步后再读取耐久；耐久低于阈值时停止开新块并切换备用铲，无备用则报错。假设把阈值设为 2，那么耐久用到 1 就会停止挖掘；默认阈值 1 时停点为 0，最后一块可能用坏铲子。
-- **记住已满容器**：本次运行中验证存满的容器会被记住，后续卸货直接跳过；不再属于当前 `depositRadius` 候选的容器会被遗忘；手动清空后请重启脚本。
-- **卸货与中断**：满背包触发卸货视为当前流程中断；触发位置附近仍有未拾取沙掉落物时，卸货后返回触发位置继续拾取，完成后再开始新搜索；否则直接开始新搜索。返回 `depositPos` 与中断触发位置在 `speed > 0`、Air Jump 可用时优先 speed + Air-Jump，否则回退 Baritone + speed。
-- **掉落物拾取**：可行走路线简单时步行；其余地面掉落物使用直线 Air-Jump 飞行，落地后仍未拾取则向下挖沙并尝试相邻位置；按已尝试位置与放弃半径决定放弃。洞穴/地下/深竖井掉落物忽略。
-- **默认值**：公开脚本中的世界种子与坐标使用占位值，使用前需配置。
+- 复杂游走优先尝试 Air-Jump；若可行走路线接近直线或 3D 测地线（允许全程累计爬升超过 1 格），则改用 Baritone 普通/高速地面行走。停留在同一位置小范围过久会在 Air-Jump 与地面行走间切换；位置修正作为最后手段。
+- Air-Jump 每段为一次连续飞行，不在中途落地；正常按路线地形高度 + 2.5 格巡航，只有实际撞上前方更高阻挡时才按需抬升巡航高度（有上限），越过障碍后继续飞向目标。
+- `speed` 单位为方块/秒：Baritone 移动使用完整 0..30，直走与 Air-Jump 上限 20；已激活的 Meteor Speed 优先。`useStep` 在需要时借用 Step（高度 1.0）；`useJesus` 可借用 Jesus。
+
+### 界面与设置
+
+- Meteor GUI 在自动打开的容器/物品栏上方保持显示，容器/物品栏渲染在其下方；`Esc` 先关闭最上层 Meteor GUI，下方容器/物品栏保持打开，再按一次才关闭。
+- 在 Meteor GUI 中（未聚焦文本输入框时）按 `E` 打开玩家物品栏并置于 GUI 下方；已有背景物品栏时再按 `E` 关闭背景物品栏而保留 GUI。分层适用于箱子、熔炉、工作台、玩家物品栏等容器/物品栏类界面；聊天、暂停、死亡等界面按原版行为。
+- 参数按 7 个可折叠分组显示：点击标题可展开/收起，展开状态随模块配置保存，各分组使用共享标签列宽，控件列保持对齐。
+- 正常启动客户端（不直接进入服务器）不再因界面分层而崩溃；正常启动、快速进入服务器与脚本运行均可正常使用。
+
+### 拾取与清理
+
+- 清理在砂岩与床被挖掉后立即开始，并以较短的空扫描窗口确认掉落物结束；单个掉落按实体独立重试，受阻、台阶或浅坑中的邻近掉落可用 Air-Jump 接近。
+- 拾取会等待晚生成与空中的掉落物，允许砂岩叠加进已有堆而不要求空背包位；清理与高跳后都会再执行一次终检复扫。
+- 掉落物被完全封死或超出重试范围时保留，并在聊天栏提示剩余数量；满背包且无空位、也无沙可丢时，床无法拾取（砂岩因可叠加仍可拾取）。
+
+### 批量操作与启动性能
+
+- 2×2 砂岩合成使用一次批处理：仍为每份配方产 1 砂岩；自动重试被打断的合成，并在无空间时合并沙堆、必要时丢最少沙堆、处理即时捡回物或移开。
+- 外壳使用批量放置（`world.placeBatch`）并验证/重试；床的放置使用带验证与重试的单块放置。
+- 种子群系与沙漠区域计算在脚本工作线程执行并缓存；世界地表沙扫描按客户端 tick 分片，启用脚本不冻结界面，首轮搜索会稍晚开始。
+
+### 耐久语义
+
+- `minDurability`（默认 1）是工具允许达到的最小剩余耐久：挖矿停在 `minDurability`，不会更低；只有剩余耐久大于 `minDurability` 时才会开始挖下一块。例如 `minDurability=2` 时，耐久 3 的铲子可挖 1 块到 2 后停止，耐久正好 2 的不开新块；默认 1 时停在 1，工具不会损坏。
+- 脚本按最坏情况（每块最多损失 1 点耐久）拆分子批，并在子批之间等待服务器同步后再读取耐久；没有安全块时切换到备用铲，或带明确提示停止，不会低于 `minDurability`。
+- 宿主 `world.mine`/`world.mineBatch` 的 `toolMinDurability` 采用同一语义：允许的最低剩余耐久（默认 1；0 为不检查）；`inv.bestToolFor(block, minDurability)` 同样要求剩余耐久大于该值（默认 1）。
+- `nightPickaxeMinDurability`（默认 100）是独立的夜间清理选镐阈值：镐剩余耐久至少达到该值才用于清理，否则手挖无掉落；它不是 `minDurability` 的停点。
 
 ### 脚本包
 
-- `meteor-client-scripts-v0.2.2-alpha-scripts.zip` 包含 `scripts/` 下的 4 个 `.mcs` 与 `libs/common.mcs`：`desert_sand_collector.mcs` 3.7（31 个参数）、`loot_collector.mcs` 1.0、`string_duper_repair.mcs` 1.0、`demo_module_borrow.mcs` 1.0。
+- 发布附件为 `meteor-client-0.5.4-scripts.jar` 与 `meteor-client-scripts-v0.2.3-alpha-scripts.zip`；zip 内含 `scripts/` 下的 4 个 `.mcs` 与 `libs/common.mcs`：`desert_sand_collector.mcs` 3.14（37 个参数、7 个可折叠分组）、`loot_collector.mcs` 1.0、`string_duper_repair.mcs` 1.0、`demo_module_borrow.mcs` 1.0。
+- 公开脚本默认值为占位：`desert_sand_collector` 的 `worldSeed="0"`、`depositPoints=[]`；`loot_collector` 的 `pos1`/`pos2` 与 `string_duper_repair` 的 `pos1`/`pos2` 也是占位坐标。首次使用前请改为自己的值。
 
 ### 已知限制
 
-- **路线仍由 Baritone 规划**：不会切角或改选路线；背包中的方块、镐、食物等会影响规划，同一目的地可能得到不同路线。未对所有地形/服务器验证；请从保守速度与安全环境开始。
-- **仅 Speed Vanilla 且关闭 `only-on-ground` 时由高速移动引擎接管**；其他 Speed 模式使用后备执行器。脚本 `speed` 仅在用户未启用 Speed 时直接驱动；用户 Speed 始终优先。
-- **低净空挖穿**依赖 Baritone 的破坏/放置设置与背包中是否有合适的镐；脚本 `moveTo`/`moveToXZ` 期间会临时关闭破坏/放置，因此脚本移动不会主动挖穿低净空。
-- **水/PILLAR 让出**会把控制交回 Baritone，相关路段可能需要数秒；滑翔、攀爬与载具段同样由 Baritone 处理。
-- **摔落伤害**：控制期间会临时将 Baritone 的 `maxFallHeightNoWater` 设为 4 并在退出时恢复；约 4 格以内的落差可能不寻找落水点。生存模式建议关闭摔落伤害或准备防护。
-- **脚本目标**：`player.moveTo`/`moveToXZ` 使用 `GoalNear`/`GoalNearXZ`，不会触发仅针对方块目标的合成坑跳跃回退；跑酷与 Air-Jump 回退仍适用。
-- **通用限制**：Air-Jump 为直线飞行，不绕障；`walkRoute` 是可行走地表近似，不是 Baritone 实际规划；`minDurability` 停点为 `minDurability - 1`，默认 1 时最后一块可能用坏铲子；被沙覆盖的掉落物可能无法拾取。
-- **日志与安全**：`debug=false` 时不写详细脚本/宿主诊断；`debug=true` 日志可能包含种子与坐标；脚本可执行本地命令、读写文件与访问网络，仅运行可信脚本；`modules.attach` 会真正执行被借用模块的逻辑。
+- **路线与高速移动**：路线仍由 Baritone 规划，不会切角或改选路线；背包中的方块、镐、食物等会影响规划，同一目的地可能得到不同路线。仅 Meteor Speed Vanilla 且关闭 `only-on-ground` 时由高速移动引擎接管；其他 Speed 模式使用后备执行器，用户 Speed 始终优先。低净空挖穿依赖 Baritone 的破坏/放置设置；水、Pillar、滑翔、攀爬与载具路段会交回 Baritone，可能需要数秒；控制期间约 4 格以内的落差可能不主动寻找落水点，生存模式建议关闭摔落伤害或准备防护。请从保守速度与安全环境开始。
+- **游走近似**：可行走路线是地表近似，不是 Baritone 实际规划；Air-Jump 为直线飞行，不绕障，被沙覆盖、不可达或异常高的阻挡可能失败。
+- **夜间庇护所**：附近敌对生物等游戏睡眠限制仍会阻止入睡，外壳不能覆盖游戏判定；脚本保留庇护所并等到天亮，不主动攻击/驱赶怪物。自动拾取无法关闭，挖掘时自动入包的掉落物不受“先床后砂岩”的人工顺序控制；2×2 合成每份配方只产 1 砂岩，批处理减少等待与调用，并非瞬间完成。
+- **掉落物与耐久**：被完全封死或超出重试范围的掉落会保留并在聊天栏提示；满背包且无空位、也无沙可丢时床无法拾取（砂岩因可叠加仍可拾取）。`minDurability` 是停点（默认 1，停在 1，不会更低）；`nightPickaxeMinDurability` 是独立选镐阈值（默认 100）；没有剩余耐久大于 `minDurability` 的备用铲时，脚本会带提示停止。
+- **日志与安全**：`debug=false` 时不写详细脚本/宿主诊断；`debug=true` 日志可能包含种子与坐标；脚本可执行本地命令、读写文件与访问网络，仅运行可信脚本；模块借用会真正执行被借用模块的逻辑。
 - 本项目为公开 alpha 预发布，API、脚本行为与文档可能继续调整；不保证与其他客户端修改、渲染优化或 Baritone 版本完全兼容；不对使用造成的账号、存档或物品损失负责。
 
 ### 获取
 
-- 发布页：[GitHub Releases — v0.2.2-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.2-alpha)（预发布）
-- 附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.2-alpha-scripts.zip`
-- 安装、脚本配置与常见问题见 [README.md](README.md)、[README_CN.md](README_CN.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+- 发布页：[GitHub Releases — v0.2.3-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.3-alpha)（预发布）
+- 附件：`meteor-client-0.5.4-scripts.jar`、`meteor-client-scripts-v0.2.3-alpha-scripts.zip`
+- 配置与使用说明见 [README.md](README.md)、[README_CN.md](README_CN.md) 与 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。

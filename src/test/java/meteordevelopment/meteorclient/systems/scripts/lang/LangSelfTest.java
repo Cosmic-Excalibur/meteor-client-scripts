@@ -36,6 +36,8 @@ public final class LangSelfTest {
         test("metadata blocks", LangSelfTest::testMetadata);
         test("parameter declarations", LangSelfTest::testParams);
         test("parameter errors", LangSelfTest::testParamErrors);
+        test("parameter groups and blockPosList", LangSelfTest::testParamGroups);
+        test("parameter group errors", LangSelfTest::testParamGroupErrors);
 
         // Expressions and values
         test("arithmetic", LangSelfTest::testArithmetic);
@@ -735,6 +737,68 @@ public final class LangSelfTest {
         // Param declarations are only allowed at the top level.
         expectParseError("function f() {\n    param x: int = 1 \"d\";\n}", 2, 5, "Parameter declarations are only allowed at the top level");
         expectParseError("if (true) {\n    param x: int = 1 \"d\";\n}", 2, 5, "Parameter declarations are only allowed at the top level");
+    }
+
+
+    private static void testParamGroups() {
+        ScriptProgram grouped = parse("""
+            param before: int = 1 "before any group";
+            group "Storage";
+            param points: blockPosList = [[1, 64, -2], [3, 70, 4]] "storage points" range 0..4;
+            param emptyPoints: blockPosList = [] "empty list is allowed" range 0..2;
+            group "Movement & Speed";
+            param speed: double = 0.5 "speed";
+            """, "groups.mcs");
+        eq(grouped.params.size(), 4, "grouped param count");
+        eq(grouped.params.get(0).group, null, "param before any group has no group");
+        eq(grouped.params.get(1).group, "Storage", "first grouped param");
+        eq(grouped.params.get(2).group, "Storage", "sticky group applies to following params");
+        eq(grouped.params.get(3).group, "Movement & Speed", "next group title");
+
+        ParamDecl points = grouped.params.get(1);
+        eq(points.type, "blockPosList", "blockPosList type");
+        eq(points.defaultValue, list(list(1L, 64L, -2L), list(3L, 70L, 4L)), "blockPosList default");
+        check(points.defaultValue instanceof ArrayList, "blockPosList default is ArrayList");
+        check(((List<?>) points.defaultValue).get(0) instanceof ArrayList, "blockPosList point is ArrayList");
+        check(points.hasRange, "blockPosList hasRange");
+        eq(points.rangeMin, 0.0, "blockPosList range min");
+        eq(points.rangeMax, 4.0, "blockPosList range max");
+
+        ParamDecl emptyPoints = grouped.params.get(2);
+        eq(emptyPoints.defaultValue, list(), "empty blockPosList default");
+        check(emptyPoints.defaultValue instanceof ArrayList, "empty blockPosList default is ArrayList");
+        check(emptyPoints.hasRange, "empty blockPosList hasRange");
+
+        // `group` is contextual: it remains usable as an identifier when not followed by a string.
+        ScriptProgram identifier = parse("let group = 1;\nfunction f() { return group; }\nparam x: int = 2 \"d\";");
+        eq(identifier.params.size(), 1, "group remains usable as identifier");
+        eq(identifier.params.get(0).group, null, "identifier group does not create a section");
+        eq(identifier.statements.size(), 1, "statement count with group identifier");
+
+        // Consecutive params in a section share it; the same title after another section repeats.
+        ScriptProgram repeated = parse("""
+            group "A";
+            param p1: int = 1 "d";
+            group "B";
+            param p2: int = 2 "d";
+            group "A";
+            param p3: int = 3 "d";
+            """);
+        eq(repeated.params.get(0).group, "A", "p1 group");
+        eq(repeated.params.get(1).group, "B", "p2 group");
+        eq(repeated.params.get(2).group, "A", "p3 group");
+    }
+
+    private static void testParamGroupErrors() {
+        expectParseError("param x: blockPosList = \"abc\" \"d\";", 1, 25, "must be a list of [x, y, z] integer lists");
+        expectParseError("param x: blockPosList = [1, 2, 3] \"d\";", 1, 25, "must contain only [x, y, z] integer lists");
+        expectParseError("param x: blockPosList = [[1, 2]] \"d\";", 1, 25, "must contain only [x, y, z] integer lists");
+        expectParseError("param x: blockPosList = [[1, 2, 3.5]] \"d\";", 1, 25, "must contain only integer coordinates, got double");
+        expectParseError("param x: blockPosList = [[1, 2, 3]] \"d\" range 2..4;", 1, 25, "Default length for parameter 'x' (1) is outside range 2..4");
+        expectParseError("group \"\";\nparam x: int = 1 \"d\";", 1, 7, "Group title must not be blank");
+        expectParseError("group \"Empty\";", 1, 1, "Group 'Empty' must contain at least one parameter");
+        expectParseError("group \"A\"; group \"B\";\nparam x: int = 1 \"d\";", 1, 1, "Group 'A' must contain at least one parameter");
+        expectParseError("group \"A\" param x: int = 1 \"d\";", 1, 11, "Expected ';' after group declaration");
     }
 
     // ==================================================================

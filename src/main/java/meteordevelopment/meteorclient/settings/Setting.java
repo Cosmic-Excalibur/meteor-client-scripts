@@ -32,6 +32,8 @@ public abstract class Setting<T> implements IGetter<T>, ISerializable<T> {
     private final Consumer<T> onChanged;
 
     public Module module;
+    /** Optional UI section title; script parameters grouped by {@code group "Title";} set this. */
+    public String section;
     public boolean lastWasVisible;
 
     public Setting(String name, String description, T defaultValue, Consumer<T> onChanged, Consumer<Setting<T>> onModuleActivated, IVisible visible) {

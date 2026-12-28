@@ -41,8 +41,6 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
-import static meteordevelopment.meteorclient.MeteorClient.mc;
-
 /**
  * Seed-based overworld biome queries for scripts, using the game's own 1.20.1 multi-noise
  * generator (the same vanilla logic ChunkBase/cubiomes model for this version).
@@ -55,11 +53,19 @@ public final class SeedBiomeMap {
     private static final String DESERT = "minecraft:desert";
     private static final int MAX_SESSIONS = 4;
     /** Vanilla 1.20.1 worldgen registries loaded from the client's vanilla data resources. */
-    private static DynamicRegistryManager.Immutable worldgenRegistries;
+    private static volatile DynamicRegistryManager.Immutable worldgenRegistries;
     private static final LinkedHashMap<Long, Session> SESSIONS = new LinkedHashMap<>(8, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, Session> eldest) {
             return size() > MAX_SESSIONS;
+        }
+    };
+    /** Recently computed connected desert regions, reused across script activations. */
+    private static final int MAX_REGION_CACHE = 12;
+    private static final LinkedHashMap<String, List<Map<String, Object>>> REGION_CACHE = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, List<Map<String, Object>>> eldest) {
+            return size() > MAX_REGION_CACHE;
         }
     };
 
@@ -77,8 +83,7 @@ public final class SeedBiomeMap {
         }
     }
 
-    private static Session session(long seed) {
-        if (mc.world == null) throw new ScriptRuntimeError("Not in a world");
+    private static Session session(long seed, DefaultResourcePack pack) {
         synchronized (SESSIONS) {
             Session cached = SESSIONS.get(seed);
             if (cached != null) return cached;
@@ -87,6 +92,8 @@ public final class SeedBiomeMap {
             // (noise_settings/noise/multi_noise_parameter_list are server-side only), so load the
             // vanilla 1.20.1 worldgen registries from the client's vanilla data resources once.
             // This is the same data the vanilla server uses to build its overworld generator.
+            // This method is called from the script worker thread (after capturing the pack on the
+            // client thread), so registry loading and biome sampling do not stall rendering.
             if (worldgenRegistries == null) {
                 // The client resource manager exposes client assets only (data/ resources are not in
                 // its resource packs, so getAllResources() finds no worldgen JSON and the loaded
@@ -94,7 +101,7 @@ public final class SeedBiomeMap {
                 // the default resource pack as SERVER_DATA, so build a tiny data-only resource
                 // manager around it and load the vanilla 1.20.1 worldgen registries from that.
                 worldgenRegistries = RegistryLoader.load(
-                    new VanillaDataResourceManager(mc.getDefaultResourcePack()),
+                    new VanillaDataResourceManager(pack),
                     DynamicRegistryManager.of(Registries.REGISTRIES),
                     RegistryLoader.DYNAMIC_REGISTRIES
                 );
@@ -117,14 +124,14 @@ public final class SeedBiomeMap {
     }
 
     /** Biome id at the given block coordinates (surface biome for the given y). */
-    public static String biomeAt(long seed, int blockX, int blockY, int blockZ) {
-        Session s = session(seed);
+    public static String biomeAt(DefaultResourcePack pack, long seed, int blockX, int blockY, int blockZ) {
+        Session s = session(seed, pack);
         RegistryEntry<Biome> biome = s.source.getBiome(blockX >> 2, blockY >> 2, blockZ >> 2, s.sampler);
         return biome.getKey().map(k -> k.getValue().toString()).orElse("unknown");
     }
 
-    public static boolean isDesertAt(long seed, int blockX, int blockY, int blockZ) {
-        return DESERT.equals(biomeAt(seed, blockX, blockY, blockZ));
+    public static boolean isDesertAt(DefaultResourcePack pack, long seed, int blockX, int blockY, int blockZ) {
+        return DESERT.equals(biomeAt(pack, seed, blockX, blockY, blockZ));
     }
 
     private static long pack(int gx, int gz) {
@@ -140,23 +147,33 @@ public final class SeedBiomeMap {
      * <p>Sample at block Y=256 (or 316) for surface biomes; sampling at Y=64 can pick deep-cave
      * biomes under high terrain (e.g. dripstone caves) that are not the surface desert.</p>
      */
-    public static Map<String, Object> desertRegion(long seed, int blockX, int blockZ, int y, int cellSize, int connectDistance, int maxCells) {
+    public static Map<String, Object> desertRegion(DefaultResourcePack pack, long seed, int blockX, int blockZ, int y, int cellSize, int connectDistance, int maxCells) {
         if (cellSize < 8 || cellSize > 256) throw new ScriptRuntimeError("desertRegion: cellSize must be 8..256");
         if (connectDistance < 0 || connectDistance > 1024) throw new ScriptRuntimeError("desertRegion: connectDistance must be 0..1024");
         if (maxCells < 1 || maxCells > 20000) throw new ScriptRuntimeError("desertRegion: maxCells must be 1..20000");
 
-        Session s = session(seed);
         int gx0 = Math.floorDiv(blockX, cellSize);
         int gz0 = Math.floorDiv(blockZ, cellSize);
+        String baseKey = seed + "|" + y + "|" + cellSize + "|" + connectDistance + "|" + maxCells;
+        synchronized (REGION_CACHE) {
+            List<Map<String, Object>> cached = REGION_CACHE.get(baseKey);
+            if (cached != null) {
+                for (Map<String, Object> result : cached) {
+                    if (regionContainsCell(result, gx0, gz0)) return result;
+                }
+            }
+        }
 
+        long startNanos = System.nanoTime();
+        Session s = session(seed, pack);
         Map<Long, Boolean> desertCache = new HashMap<>();
         java.util.function.BiPredicate<Integer, Integer> isDesertCell = (gx, gz) -> desertCache.computeIfAbsent(pack(gx, gz), k -> {
             int cx = gx * cellSize + cellSize / 2;
             int cz = gz * cellSize + cellSize / 2;
-            return isDesertAt(seed, cx, y, cz);
+            return isDesertAt(pack, seed, cx, y, cz);
         });
 
-        boolean playerDesert = isDesertAt(seed, blockX, y, blockZ);
+        boolean playerDesert = isDesertAt(pack, seed, blockX, y, blockZ);
         boolean startIsDesert = isDesertCell.test(gx0, gz0) || playerDesert;
         if (!startIsDesert) {
             // Player may be standing in a desert sliver whose cell centre falls outside; look for a
@@ -245,7 +262,25 @@ public final class SeedBiomeMap {
         result.put("maxZ", (long) (maxGz + 1) * cellSize);
         result.put("cells", cellList);
         result.put("truncated", truncated);
+        synchronized (REGION_CACHE) {
+            REGION_CACHE.computeIfAbsent(baseKey, k -> new ArrayList<>()).add(result);
+        }
+        if (Boolean.getBoolean("traversal.debug")) {
+            long ms = (System.nanoTime() - startNanos) / 1_000_000L;
+            System.out.println("[SeedBiomeMap] desertRegion computed " + cells.size() + " cells, biome samples=" + desertCache.size() + " in " + ms + " ms on " + Thread.currentThread().getName());
+        }
         return result;
+    }
+
+    private static boolean regionContainsCell(Map<String, Object> region, int gx, int gz) {
+        Object cellsObj = region.get("cells");
+        if (!(cellsObj instanceof List<?> cells)) return false;
+        for (Object cell : cells) {
+            if (cell instanceof List<?> pair && pair.size() == 2) {
+                if (pair.get(0) instanceof Number nx && pair.get(1) instanceof Number nz && nx.intValue() == gx && nz.intValue() == gz) return true;
+            }
+        }
+        return false;
     }
 
     /**

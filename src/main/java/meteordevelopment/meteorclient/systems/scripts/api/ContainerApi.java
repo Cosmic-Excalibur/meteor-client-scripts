@@ -6,6 +6,7 @@
 package meteordevelopment.meteorclient.systems.scripts.api;
 
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptContext;
+import meteordevelopment.meteorclient.utils.ScreenLayering;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptHostValue;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptNativeFunction;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptRuntimeError;
@@ -95,7 +96,7 @@ public final class ContainerApi implements ScriptHostValue {
                 ClientPlayerEntity p = player();
                 ScreenHandler handler = p.currentScreenHandler;
                 if (handler == null || handler instanceof PlayerScreenHandler) return null;
-                if (!(mc.currentScreen instanceof HandledScreen<?>)) return null;
+                if (!ScreenLayering.isHandledScreenVisible()) return null;
                 if (!allowedHandler(handler)) {
                     throw new ScriptRuntimeError("Unexpected screen opened: " + handler.getClass().getSimpleName());
                 }
@@ -210,7 +211,7 @@ public final class ContainerApi implements ScriptHostValue {
             ClientPlayerEntity p = player();
             ScreenHandler handler = p.currentScreenHandler;
             if (handler == null || handler instanceof PlayerScreenHandler) return null;
-            return mc.currentScreen instanceof HandledScreen<?> ? handler : null;
+            return ScreenLayering.isHandledScreenVisible() ? handler : null;
         });
     }
 

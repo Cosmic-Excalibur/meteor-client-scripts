@@ -109,6 +109,8 @@ public final class PlayerApi implements ScriptHostValue {
             case "sneaking" -> api.client(() -> player().isSneaking());
             case "sprinting" -> api.client(() -> player().isSprinting());
             case "usingItem" -> api.client(() -> player().isUsingItem());
+            case "sleeping" -> api.client(() -> player().isSleeping());
+            case "sleepTimer" -> api.client(() -> (long) player().getSleepTimer());
             case "inWater" -> api.client(() -> player().isTouchingWater());
             case "inLava" -> api.client(() -> player().isInLava());
             case "fallDistance" -> api.client(() -> (double) player().fallDistance);
@@ -206,7 +208,7 @@ public final class PlayerApi implements ScriptHostValue {
                 });
                 return null;
             };
-            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on player (available: pos, blockPos, eyePos, x, y, z, health, maxHealth, absorption, food, saturation, air, xpLevel, dead, alive, onGround, sneaking, sprinting, usingItem, inWater, inLava, fallDistance, yaw, pitch, facing, gameMode, selectedSlot, heldItem, offhandItem, distanceTo(), inReach(), moveTo(), moveNear(), moveToXZ(), walkTo(), airJumpTo(), airJumpPickup(), stopMoving(), lookAt(), look(), jump(), sneak(), sprint(), swing())");
+            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on player (available: pos, blockPos, eyePos, x, y, z, health, maxHealth, absorption, food, saturation, air, xpLevel, dead, alive, onGround, sneaking, sprinting, usingItem, sleeping, sleepTimer, inWater, inLava, fallDistance, yaw, pitch, facing, gameMode, selectedSlot, heldItem, offhandItem, distanceTo(), inReach(), moveTo(), moveNear(), moveToXZ(), walkTo(), airJumpTo(), airJumpPickup(), stopMoving(), lookAt(), look(), jump(), sneak(), sprint(), swing())");
         };
     }
 
@@ -714,6 +716,7 @@ public final class PlayerApi implements ScriptHostValue {
         int jumpTicks = opts.get("jumpTicks") != null ? ScriptValues.toInt(opts.get("jumpTicks"), "airJumpPickup.jumpTicks") : 1;
         int burstTicks = opts.get("burstTicks") != null ? ScriptValues.toInt(opts.get("burstTicks"), "airJumpPickup.burstTicks") : 50;
         int recoverTicks = opts.get("recoverTicks") != null ? ScriptValues.toInt(opts.get("recoverTicks"), "airJumpPickup.recoverTicks") : 10;
+        int stuckTicks = opts.get("stuckTicks") != null ? ScriptValues.toInt(opts.get("stuckTicks"), "airJumpPickup.stuckTicks") : 0;
         Double cruiseY = opts.get("cruiseY") != null ? ScriptValues.toDouble(opts.get("cruiseY"), "airJumpPickup.cruiseY") : null;
         String label = opts.get("label") != null ? String.valueOf(opts.get("label")).trim() : "pickup";
         if (label.isEmpty()) label = "pickup";
@@ -723,11 +726,12 @@ public final class PlayerApi implements ScriptHostValue {
         if (speedBps < 0 || speedBps > 20) throw new ScriptRuntimeError("airJumpPickup: speedBps must be 0..20 blocks/second");
         if (speedBps > 0) speed = Math.max(0.05, Math.min(1.0, speedBps / 20.0));
         if (alignRange < 0.05 || alignRange > 0.8) throw new ScriptRuntimeError("airJumpPickup: alignRange must be 0.05..0.8");
-        if (maxLift < 0 || maxLift > 40) throw new ScriptRuntimeError("airJumpPickup: maxLift must be 0..40");
+        if (maxLift < 0 || maxLift > 64) throw new ScriptRuntimeError("airJumpPickup: maxLift must be 0..64");
         if (timeoutTicks < 20 || timeoutTicks > 2400) throw new ScriptRuntimeError("airJumpPickup: timeoutTicks must be 20..2400");
         if (jumpTicks < 1 || jumpTicks > 20) throw new ScriptRuntimeError("airJumpPickup: jumpTicks must be 1..20");
         if (burstTicks < 10 || burstTicks > 70) throw new ScriptRuntimeError("airJumpPickup: burstTicks must be 10..70");
         if (recoverTicks < 6 || recoverTicks > 20) throw new ScriptRuntimeError("airJumpPickup: recoverTicks must be 6..20");
+        if (stuckTicks != 0 && (stuckTicks < 20 || stuckTicks > 200)) throw new ScriptRuntimeError("airJumpPickup: stuckTicks must be 0 (off) or 20..200");
         if (cruiseY != null && (Double.isNaN(cruiseY) || cruiseY < -64 || cruiseY > 320)) throw new ScriptRuntimeError("airJumpPickup: cruiseY must be -64..320");
 
         ScriptRuntime runtime = api.runtime();
@@ -740,7 +744,7 @@ public final class PlayerApi implements ScriptHostValue {
             return null;
         });
         CompletableFuture<Boolean> future = new CompletableFuture<>();
-        ScriptClientTasks.add(new AirJumpPickupTask(runtime, target, speed, alignRange, maxLift, cruiseY, landingJumpEnabled(noFall, landingJump), jumpTicks, burstTicks, recoverTicks, timeoutTicks, label, future));
+        ScriptClientTasks.add(new AirJumpPickupTask(runtime, target, speed, alignRange, maxLift, cruiseY, landingJumpEnabled(noFall, landingJump), jumpTicks, burstTicks, recoverTicks, timeoutTicks, stuckTicks, label, future));
 
         while (!future.isDone()) {
             runtime.checkCancelled();
@@ -986,6 +990,7 @@ public final class PlayerApi implements ScriptHostValue {
         private final int burstTicks;
         private final int recoverTicks;
         private final long timeoutTicks;
+        private final int stuckTicks;
         private final String label;
         private final CompletableFuture<Boolean> future;
 
@@ -994,6 +999,9 @@ public final class PlayerApi implements ScriptHostValue {
         private double pathMaxSurface;
         private double cruiseY, maxCruiseY;
         private int ticks;
+        private double progressX, progressY, progressZ;
+        private boolean hasProgressAnchor;
+        private int noProgressTicks;
         private int cooldown;
         private int floatingTicks;
         private int recoverLeft;
@@ -1005,7 +1013,7 @@ public final class PlayerApi implements ScriptHostValue {
         private int debugTicks;
 
         AirJumpPickupTask(ScriptRuntime runtime, Vec3d target, double speed, double alignRange, double maxLift, Double configuredCruiseY,
-                          boolean landingJump, int jumpTicks, int burstTicks, int recoverTicks, long timeoutTicks, String label, CompletableFuture<Boolean> future) {
+                          boolean landingJump, int jumpTicks, int burstTicks, int recoverTicks, long timeoutTicks, int stuckTicks, String label, CompletableFuture<Boolean> future) {
             this.runtime = runtime;
             this.target = target;
             this.speed = speed;
@@ -1017,6 +1025,7 @@ public final class PlayerApi implements ScriptHostValue {
             this.burstTicks = burstTicks;
             this.recoverTicks = recoverTicks;
             this.timeoutTicks = timeoutTicks;
+            this.stuckTicks = stuckTicks;
             this.label = label;
             this.future = future;
         }
@@ -1065,6 +1074,45 @@ public final class PlayerApi implements ScriptHostValue {
                 }
             }
             return max;
+        }
+
+        /**
+         * Highest solid obstacle directly ahead of the player along the flight direction, capped at
+         * the current flight ceiling. Only consulted when the player actually collides while
+         * cruising, so normal flights keep their terrain-planned cruise height (no automatic extra
+         * height).
+         */
+        private double obstacleTopAhead(ClientWorld w, ClientPlayerEntity p, double targetX, double targetZ, double ceilingY) {
+            double dx = targetX - p.getX();
+            double dz = targetZ - p.getZ();
+            double hd = Math.sqrt(dx * dx + dz * dz);
+            if (hd < 0.01) return p.getY();
+
+            double ux = dx / hd;
+            double uz = dz / hd;
+            double px = -uz;
+            double pz = ux;
+            double[] dists = {0.7, 1.2, 1.8, 2.4};
+            double[] sides = {0.0, 0.45, -0.45, 0.8, -0.8};
+            int yMin = (int) Math.floor(p.getY()) - 1;
+            int yMax = (int) Math.min(Math.ceil(ceilingY + 2.0), w.getTopY() - 1);
+            double top = p.getY();
+
+            for (double dist : dists) {
+                for (double side : sides) {
+                    int bx = (int) Math.floor(p.getX() + ux * dist + px * side);
+                    int bz = (int) Math.floor(p.getZ() + uz * dist + pz * side);
+                    for (int y = yMax; y >= yMin; y--) {
+                        BlockPos pos = new BlockPos(bx, y, bz);
+                        var state = w.getBlockState(pos);
+                        if (state.isAir()) continue;
+                        if (state.getCollisionShape(w, pos).isEmpty()) continue;
+                        if (y > top) top = y;
+                        break;
+                    }
+                }
+            }
+            return top;
         }
 
         private void jumpControl(ClientPlayerEntity p, boolean wantJump) {
@@ -1147,6 +1195,30 @@ public final class PlayerApi implements ScriptHostValue {
                 return false;
             }
 
+            if (stuckTicks > 0) {
+                if (!hasProgressAnchor) {
+                    progressX = p.getX();
+                    progressY = p.getY();
+                    progressZ = p.getZ();
+                    hasProgressAnchor = true;
+                    noProgressTicks = 0;
+                }
+                double progress = Math.sqrt((p.getX() - progressX) * (p.getX() - progressX)
+                    + (p.getY() - progressY) * (p.getY() - progressY)
+                    + (p.getZ() - progressZ) * (p.getZ() - progressZ));
+                if (progress >= 0.9) {
+                    progressX = p.getX();
+                    progressY = p.getY();
+                    progressZ = p.getZ();
+                    noProgressTicks = 0;
+                } else if (++noProgressTicks >= stuckTicks) {
+                    stopHorizontal(p);
+                    ScriptLog.info(tag() + " stuck near (" + f(p.getX()) + "," + f(p.getY()) + "," + f(p.getZ()) + ") for " + noProgressTicks + " tick(s); aborting so the script can switch movement mode.");
+                    finish(false);
+                    return false;
+                }
+            }
+
             double dx = targetX - p.getX();
             double dz = targetZ - p.getZ();
             double hd = Math.sqrt(dx * dx + dz * dz);
@@ -1185,18 +1257,22 @@ public final class PlayerApi implements ScriptHostValue {
                         debugLastYawSet = applyAirYaw(p, yaw, debugLastYawSet);
                     }
 
-                    // Only raise the cruise altitude when actually blocked near the cruise height,
-                    // and at most once every few ticks; never climb continuously while merely
-                    // approaching an obstacle at a lower altitude. The player first rises to the
-                    // planned cruise height (terrain max + 2 already clears normal obstacles);
-                    // only an unexpected blocker at that height triggers a controlled lift.
-                    if (p.horizontalCollision && ticks > 3 && cruiseY < maxCruiseY
-                        && p.getY() >= cruiseY - 0.85 && ticks - lastLiftTick >= 3) {
-                        double old = cruiseY;
-                        cruiseY = Math.min(maxCruiseY, cruiseY + 1.5);
-                        lastLiftTick = ticks;
-                        if (cruiseY > old + 0.01) {
-                            ScriptLog.info(tag() + ": obstacle ahead at cruise height, raising cruiseY " + f(old) + " -> " + f(cruiseY) + " (max " + f(maxCruiseY) + ").");
+                    // Terrain ahead higher than the planned cruise: only when the player ACTUALLY
+                    // collides while cruising, measure the obstacle ahead and raise the cruise
+                    // altitude just enough to clear its top (+2.5). Unobstructed flights never raise
+                    // above the normal terrain-planned cruise height; the ceiling (maxCruiseY) only
+                    // limits how far a real blocker can lift the path.
+                    if (p.horizontalCollision && ticks > 3 && cruiseY < maxCruiseY && ticks - lastLiftTick >= 2) {
+                        double obstacle = obstacleTopAhead(w, p, targetX, targetZ, maxCruiseY);
+                        boolean obstacleReachesCruise = obstacle >= cruiseY - 0.6;
+                        if (obstacleReachesCruise || p.getY() >= cruiseY - 0.85) {
+                            double old = cruiseY;
+                            double needed = Math.max(cruiseY + 1.5, obstacle + 2.5);
+                            cruiseY = Math.min(maxCruiseY, needed);
+                            lastLiftTick = ticks;
+                            if (cruiseY > old + 0.01) {
+                                ScriptLog.info(tag() + ": terrain blocking ahead at y=" + f(p.getY()) + " (obstacle top=" + f(obstacle) + "), raising cruiseY " + f(old) + " -> " + f(cruiseY) + " (max " + f(maxCruiseY) + ").");
+                            }
                         }
                     }
 

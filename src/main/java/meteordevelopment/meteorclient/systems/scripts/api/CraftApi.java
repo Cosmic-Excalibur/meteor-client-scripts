@@ -9,6 +9,7 @@ import meteordevelopment.meteorclient.systems.scripts.lang.ScriptContext;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptHostValue;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptNativeFunction;
 import meteordevelopment.meteorclient.systems.scripts.lang.ScriptRuntimeError;
+import meteordevelopment.meteorclient.utils.ScreenLayering;
 import meteordevelopment.meteorclient.utils.player.SlotUtils;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
@@ -89,6 +90,15 @@ public final class CraftApi implements ScriptHostValue {
             }
             if (pass == 0 && !p.getInventory().getStack(40).isEmpty() && ScriptValues.itemId(p.getInventory().getStack(40)).equals(id)) return 40;
             if (pass == 0) break;
+        }
+        return -1;
+    }
+
+    private static int findInventorySlotWithSpace(String id, int needed) {
+        ClientPlayerEntity p = player();
+        for (int i = 0; i <= 35; i++) {
+            ItemStack stack = p.getInventory().getStack(i);
+            if (!stack.isEmpty() && ScriptValues.itemId(stack).equals(id) && stack.getMaxCount() - stack.getCount() >= needed) return i;
         }
         return -1;
     }
@@ -290,7 +300,7 @@ public final class CraftApi implements ScriptHostValue {
             api.runtime().checkCancelled();
             Boolean open = api.client(() -> {
                 ClientPlayerEntity p = player();
-                return mc.currentScreen instanceof HandledScreen<?> && p.currentScreenHandler instanceof CraftingScreenHandler;
+                return ScreenLayering.isHandledScreenVisible() && p.currentScreenHandler instanceof CraftingScreenHandler;
             });
             if (Boolean.TRUE.equals(open)) {
                 api.client(() -> {
@@ -332,17 +342,21 @@ public final class CraftApi implements ScriptHostValue {
         List<Placement> placements = planPlacement(plan, inventoryCounts());
         if (placements == null) return null;
 
-        for (Placement placement : placements) {
-            int inv = findInventorySlot(placement.itemId);
+        // Group placements by ingredient so a stack is picked up once, every target grid cell is
+        // right-clicked, and the remainder is put back once (4 sand = 6 clicks instead of 12).
+        Map<String, List<Integer>> byItem = new java.util.LinkedHashMap<>();
+        for (Placement placement : placements) byItem.computeIfAbsent(placement.itemId, k -> new ArrayList<>()).add(placement.gridSlot);
+
+        for (Map.Entry<String, List<Integer>> entry : byItem.entrySet()) {
+            int inv = findInventorySlot(entry.getKey());
             if (inv < 0) return null;
             int invSlot = SlotUtils.indexToId(inv);
             if (invSlot < 0) throw new ScriptRuntimeError("Cannot map inventory slot " + inv + " to a screen slot");
 
             click(invSlot, 0, SlotActionType.PICKUP);
-            click(placement.gridSlot, 1, SlotActionType.PICKUP); // right click places exactly one item
-            if (!handler.getCursorStack().isEmpty()) {
-                click(invSlot, 0, SlotActionType.PICKUP); // return the rest of the stack
-            }
+            for (int gridSlot : entry.getValue()) click(gridSlot, 1, SlotActionType.PICKUP); // right click places one item
+            if (!handler.getCursorStack().isEmpty()) click(invSlot, 0, SlotActionType.PICKUP); // return the rest of the stack
+            if (!handler.getCursorStack().isEmpty()) throw new ScriptRuntimeError("Crafting left an item on the cursor after placing ingredients");
         }
         return placements;
     }
@@ -386,7 +400,7 @@ public final class CraftApi implements ScriptHostValue {
         }
     }
 
-    /** Takes the result of one craft. Returns the number of items taken, or -1 if the result slot was empty. */
+    /** Takes the result of one craft with a single shift-click. Returns the count taken, 0 when there is no room, or -1 when the result slot is empty. */
     private int takeResult(RecipePlan plan) {
         ScreenHandler handler = player().currentScreenHandler;
         ItemStack result = handler.slots.get(plan.resultSlot).getStack();
@@ -396,15 +410,13 @@ public final class CraftApi implements ScriptHostValue {
         if (!id.equals(plan.outputId)) {
             throw new ScriptRuntimeError("Crafting produced unexpected item '" + id + "' (expected '" + plan.outputId + "')");
         }
+        if (!handler.getCursorStack().isEmpty()) return -1;
         int count = result.getCount();
+        if (findInventorySlotWithSpace(id, count) < 0 && findEmptyInventorySlot() < 0) return 0;
 
-        int dest = emptySlotInCurrentScreen();
-        if (dest >= 0) {
-            click(plan.resultSlot, 0, SlotActionType.PICKUP);
-            click(dest, 0, SlotActionType.PICKUP);
-        } else {
-            click(plan.resultSlot, 0, SlotActionType.QUICK_MOVE);
-        }
+        // Shift-clicking the result consumes the ingredients once and moves the result straight
+        // into the inventory (no cursor pickup/drop pair).
+        click(plan.resultSlot, 0, SlotActionType.QUICK_MOVE);
         return count;
     }
 
@@ -421,6 +433,64 @@ public final class CraftApi implements ScriptHostValue {
     // ------------------------------------------------------------------
     // Public API
     // ------------------------------------------------------------------
+
+    /** Ensures the expected crafting screen handler is active; closes a container if needed. */
+    private boolean ensureCraftHandler(RecipePlan plan) {
+        for (int i = 0; i < 6; i++) {
+            Boolean ok = api.client(() -> {
+                ClientPlayerEntity p = player();
+                if (plan.table) return p.currentScreenHandler instanceof CraftingScreenHandler;
+                if (p.currentScreenHandler instanceof PlayerScreenHandler) return true;
+                if (p.currentScreenHandler != null) {
+                    if (p.currentScreenHandler instanceof CraftingScreenHandler) {
+                        // A crafting table is open but the next recipe fits the 2x2 grid; close it.
+                    }
+                    p.closeHandledScreen();
+                }
+                return false;
+            });
+            if (Boolean.TRUE.equals(ok)) return true;
+            api.runtime().sleepTicks(1);
+        }
+        return false;
+    }
+
+    /** Best-effort recovery after an interrupted craft: clear cursor and grid so the next attempt starts clean. */
+    private void recoverCraft(RecipePlan plan) {
+        try {
+            api.client(() -> {
+                ClientPlayerEntity p = player();
+                ScreenHandler handler = p.currentScreenHandler;
+                if (handler == null) return null;
+
+                if (!handler.getCursorStack().isEmpty()) {
+                    for (int i = 0; i <= 35; i++) {
+                        if (handler.slots.get(SlotUtils.indexToId(i)).getStack().isEmpty()) {
+                            click(SlotUtils.indexToId(i), 0, SlotActionType.PICKUP);
+                            break;
+                        }
+                    }
+                }
+
+                int gridCount = plan.table ? 9 : 4;
+                for (int pass = 0; pass < 3; pass++) {
+                    boolean any = false;
+                    for (int slot = 1; slot <= gridCount && slot < handler.slots.size(); slot++) {
+                        if (handler.slots.get(slot).getStack().isEmpty()) continue;
+                        any = true;
+                        click(slot, 0, SlotActionType.PICKUP);
+                        int dest = emptySlotInCurrentScreen();
+                        if (dest >= 0) click(dest, 0, SlotActionType.PICKUP);
+                        else click(slot, 0, SlotActionType.PICKUP);
+                    }
+                    if (!any) break;
+                }
+                return null;
+            });
+        } catch (Throwable ignored) {
+        }
+        api.runtime().sleepTicks(1);
+    }
 
     private Object make(List<Object> args) {
         if (args.isEmpty()) throw new ScriptRuntimeError("craft.make(itemId, count?) expects an item id");
@@ -468,56 +538,84 @@ public final class CraftApi implements ScriptHostValue {
             while (crafted < wanted) {
                 api.runtime().checkCancelled();
 
+                // If a container screen opened while crafting, close it (the 2x2 grid lives on the
+                // player's own screen handler); a player inventory screen is fine and needs no
+                // change. Keep the Meteor GUI visible when it is layered over the container.
+                if (!ensureCraftHandler(plan)) {
+                    failures++;
+                    if (failures >= 3) break;
+                    api.runtime().sleepTicks(1);
+                    continue;
+                }
+
                 final RecipePlan current = plan;
-                List<Placement> placements = api.client(() -> placeOneCraft(current));
+                List<Placement> placements;
+                try {
+                    placements = api.client(() -> placeOneCraft(current));
+                } catch (RuntimeException ex) {
+                    log("Crafting state was interrupted (" + ex.getMessage() + "); recovering and retrying.", current);
+                    recoverCraft(current);
+                    failures++;
+                    if (failures >= 4) throw ex;
+                    continue;
+                }
                 if (placements == null) break;
 
-                api.runtime().sleepTicks(2);
-
-                // The first craft of a recipe may need an extra tick for the server to compute the
-                // result; also verify that every ingredient click was accepted before taking it.
+                // Poll every tick instead of sleeping a fixed number of ticks: normally the server
+                // has the result ready on the next tick.
                 boolean placedOk = false;
-                for (int attempt = 0; attempt < 4 && !placedOk; attempt++) {
+                for (int attempt = 0; attempt < 8 && !placedOk; attempt++) {
                     placedOk = Boolean.TRUE.equals(api.client(() -> verifyPlacement(current, placements)));
                     if (!placedOk) api.runtime().sleepTicks(1);
                 }
                 if (!placedOk) {
                     log("Ingredient placement was not accepted; cleaning the grid and retrying.", current);
-                    api.client(() -> {
-                        cleanupGrid(current);
-                        return null;
-                    });
-                    api.runtime().sleepTicks(2);
+                    recoverCraft(current);
                     failures++;
                     if (failures >= 4) break;
                     continue;
                 }
 
+                // Shift-click the result into the inventory. 0 means the inventory has no room:
+                // clean the grid and return the partial progress so the caller can free a slot.
                 int taken = -1;
                 for (int attempt = 0; attempt < 4 && taken == -1; attempt++) {
                     taken = api.client(() -> takeResult(current));
                     if (taken == -1) api.runtime().sleepTicks(1);
                 }
-                final int takenFinal = taken;
-
-                if (takenFinal <= 0) {
-                    api.client(() -> {
-                        cleanupGrid(current);
-                        return null;
-                    });
+                if (taken == 0) {
+                    recoverCraft(current);
+                    break;
+                }
+                if (taken < 0) {
+                    recoverCraft(current);
                     failures++;
                     if (failures >= 2) break;
-                    api.runtime().sleepTicks(2);
                     continue;
                 }
 
-                api.runtime().sleepTicks(2);
-                api.client(() -> {
-                    verifyAfterCraft(current);
-                    return null;
-                });
+                boolean settled = false;
+                int gridSlots = current.table ? 9 : 4;
+                for (int attempt = 0; attempt < 8; attempt++) {
+                    settled = Boolean.TRUE.equals(api.client(() -> {
+                        ScreenHandler handler = player().currentScreenHandler;
+                        if (handler == null || !handler.getCursorStack().isEmpty()) return false;
+                        if (!handler.slots.get(0).getStack().isEmpty()) return false;
+                        for (int slot = 1; slot <= gridSlots; slot++) if (!handler.slots.get(slot).getStack().isEmpty()) return false;
+                        return true;
+                    }));
+                    if (settled) break;
+                    api.runtime().sleepTicks(1);
+                }
+                if (!settled) {
+                    log("Crafting result did not settle; recovering and retrying.", current);
+                    recoverCraft(current);
+                    failures++;
+                    if (failures >= 3) break;
+                    continue;
+                }
 
-                crafted += takenFinal;
+                crafted += taken;
                 failures = 0;
 
                 // Recipe selection may need to be revisited after ingredients are consumed.
@@ -566,16 +664,148 @@ public final class CraftApi implements ScriptHostValue {
         });
     }
 
+    // ------------------------------------------------------------------
+    // Low-level 2x2 player-grid access (for scripts that manage inventory space themselves)
+    // ------------------------------------------------------------------
+
+    private static ScreenHandler playerHandlerOrThrow() {
+        ScreenHandler handler = player().currentScreenHandler;
+        if (!(handler instanceof PlayerScreenHandler)) {
+            throw new ScriptRuntimeError("A container screen is open; close it before using the 2x2 crafting grid");
+        }
+        return handler;
+    }
+
+    /** Returns the current 2x2 grid contents (non-empty ItemValues, slot = grid slot 1..4). */
+    private Object grid() {
+        return api.client(() -> {
+            ScreenHandler handler = playerHandlerOrThrow();
+            List<Object> result = new ArrayList<>();
+            for (int i = 1; i <= 4; i++) {
+                ItemStack st = handler.slots.get(i).getStack();
+                if (!st.isEmpty()) result.add(new ItemValue(st, i));
+            }
+            return result;
+        });
+    }
+
+    /** Returns the current 2x2 result stack, or null when empty. */
+    private Object result() {
+        return api.client(() -> {
+            ScreenHandler handler = playerHandlerOrThrow();
+            ItemStack st = handler.slots.get(0).getStack();
+            return st.isEmpty() ? null : new ItemValue(st, 0);
+        });
+    }
+
+    /**
+     * Places up to {@code count} (default 4) items of {@code itemId} into empty 2x2 grid cells,
+     * one item per cell. Leaves the result in the result slot (does not take it). Returns the
+     * number of items placed.
+     */
+    private Object place2x2(List<Object> args) {
+        if (args.isEmpty()) throw new ScriptRuntimeError("craft.place(itemId, count?) expects an item id");
+        String id = itemId(args.get(0), "craft.place");
+        int wanted = args.size() > 1 ? ScriptValues.toInt(args.get(1), "craft.place(count)") : 4;
+        if (wanted < 1 || wanted > 4) throw new ScriptRuntimeError("craft.place: count must be 1..4");
+        return api.client(() -> {
+            ScreenHandler handler = playerHandlerOrThrow();
+            if (!handler.getCursorStack().isEmpty()) throw new ScriptRuntimeError("Cursor is not empty; cannot place ingredients");
+
+            List<Integer> targets = new ArrayList<>();
+            for (int gridSlot = 1; gridSlot <= 4 && targets.size() < wanted; gridSlot++) {
+                if (handler.slots.get(gridSlot).getStack().isEmpty()) targets.add(gridSlot);
+            }
+            if (targets.isEmpty()) return 0L;
+
+            int inv = findInventorySlot(id);
+            if (inv < 0) return 0L;
+            int invSlot = SlotUtils.indexToId(inv);
+            if (invSlot < 0) return 0L;
+
+            // Pick up the stack once, right-click each target cell, then put the rest back once.
+            click(invSlot, 0, SlotActionType.PICKUP);
+            for (int gridSlot : targets) click(gridSlot, 1, SlotActionType.PICKUP);
+            if (!handler.getCursorStack().isEmpty()) click(invSlot, 0, SlotActionType.PICKUP);
+            return (long) targets.size();
+        });
+    }
+
+    /**
+     * Takes the 2x2 result if the player inventory has room for it (an empty slot or a matching
+     * stack with enough space). Returns the number taken (0 when empty or no room; the result is
+     * left untouched in that case so the caller can free a slot and retry).
+     */
+    private Object takeResult() {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            Long moved = api.client(() -> {
+                ScreenHandler handler = playerHandlerOrThrow();
+                if (!handler.getCursorStack().isEmpty()) return 0L;
+                ItemStack resultStack = handler.slots.get(0).getStack();
+                if (resultStack.isEmpty()) return 0L;
+                String id = ScriptValues.itemId(resultStack);
+                int count = resultStack.getCount();
+                if (findInventorySlotWithSpace(id, count) < 0 && findEmptyInventorySlot() < 0) return 0L;
+
+                // One shift-click consumes the ingredients and moves the result into the inventory.
+                click(0, 0, SlotActionType.QUICK_MOVE);
+                return (long) count;
+            });
+            if (moved == null || moved <= 0) return 0L;
+
+            for (int i = 0; i < 6; i++) {
+                api.runtime().sleepTicks(1);
+                Boolean settled = api.client(() -> {
+                    ScreenHandler handler = playerHandlerOrThrow();
+                    if (!handler.slots.get(0).getStack().isEmpty()) return false;
+                    for (int slot = 1; slot <= 4; slot++) if (!handler.slots.get(slot).getStack().isEmpty()) return false;
+                    return true;
+                });
+                if (Boolean.TRUE.equals(settled)) return moved;
+            }
+        }
+        return 0L;
+    }
+
+    /** Returns items from the 2x2 grid back to the player inventory (best effort). */
+    private Object clearGrid() {
+        long moved = 0;
+        for (int pass = 0; pass < 4; pass++) {
+            Boolean any = api.client(() -> {
+                ScreenHandler handler = playerHandlerOrThrow();
+                boolean had = false;
+                for (int i = 1; i <= 4; i++) {
+                    if (handler.slots.get(i).getStack().isEmpty()) continue;
+                    had = true;
+                    click(i, 0, SlotActionType.PICKUP);
+                    int dest = emptySlotInCurrentScreen();
+                    if (dest >= 0) click(dest, 0, SlotActionType.PICKUP);
+                    else click(i, 0, SlotActionType.PICKUP);
+                }
+                return had;
+            });
+            if (!Boolean.TRUE.equals(any)) break;
+            moved++;
+            api.runtime().sleepTicks(2);
+        }
+        return moved;
+    }
+
     @Override
     public Object getMember(String name, ScriptContext ctx) {
         return switch (name) {
             case "make", "craft" -> (ScriptNativeFunction) (args, c) -> make(args);
             case "canMake" -> (ScriptNativeFunction) (args, c) -> canMake(args);
+            case "grid" -> (ScriptNativeFunction) (args, c) -> grid();
+            case "result" -> (ScriptNativeFunction) (args, c) -> result();
+            case "place" -> (ScriptNativeFunction) (args, c) -> place2x2(args);
+            case "takeResult" -> (ScriptNativeFunction) (args, c) -> takeResult();
+            case "clearGrid" -> (ScriptNativeFunction) (args, c) -> clearGrid();
             case "close" -> (ScriptNativeFunction) (args, c) -> {
                 closeTable();
                 return null;
             };
-            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on craft (available: make(), canMake(), close())");
+            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on craft (available: make(), canMake(), grid(), result(), place(), takeResult(), clearGrid(), close())");
         };
     }
 

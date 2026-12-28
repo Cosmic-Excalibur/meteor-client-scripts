@@ -14,12 +14,14 @@ import meteordevelopment.meteorclient.gui.widgets.WRoot;
 import meteordevelopment.meteorclient.gui.widgets.WWidget;
 import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
 import meteordevelopment.meteorclient.gui.widgets.input.WTextBox;
+import meteordevelopment.meteorclient.utils.ScreenLayering;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.misc.CursorStyle;
 import meteordevelopment.meteorclient.utils.misc.input.Input;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.MathHelper;
@@ -51,6 +53,8 @@ public abstract class WidgetScreen extends Screen {
     private boolean closed;
     private boolean onClose;
     private boolean debug;
+    /** Vanilla HandledScreen kept underneath this Meteor screen (container/inventory), or null. */
+    private Screen backgroundScreen;
 
     private double lastMouseX, lastMouseY;
 
@@ -76,6 +80,28 @@ public abstract class WidgetScreen extends Screen {
                 parent = ((TabScreen) parent).parent;
             }
         }
+    }
+
+    public Screen getBackgroundScreen() {
+        return backgroundScreen;
+    }
+
+    public void setBackgroundScreen(Screen screen) {
+        backgroundScreen = screen;
+    }
+
+    public Screen takeBackgroundScreen() {
+        Screen screen = backgroundScreen;
+        backgroundScreen = null;
+        return screen;
+    }
+
+    public void clearBackgroundScreen() {
+        backgroundScreen = null;
+    }
+
+    public boolean isClosed() {
+        return closed;
     }
 
     public <W extends WWidget> Cell<W> add(W widget) {
@@ -118,36 +144,51 @@ public abstract class WidgetScreen extends Screen {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (locked) return false;
 
+        double originalX = mouseX;
+        double originalY = mouseY;
         double s = mc.getWindow().getScaleFactor();
         mouseX *= s;
         mouseY *= s;
 
-        return root.mouseClicked(mouseX, mouseY, button, false);
+        if (root.mouseClicked(mouseX, mouseY, button, false)) return true;
+        return backgroundScreen != null && backgroundScreen.mouseClicked(originalX, originalY, button);
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         if (locked) return false;
 
+        double originalX = mouseX;
+        double originalY = mouseY;
         double s = mc.getWindow().getScaleFactor();
         mouseX *= s;
         mouseY *= s;
 
-        return root.mouseReleased(mouseX, mouseY, button);
+        if (root.mouseReleased(mouseX, mouseY, button)) return true;
+        return backgroundScreen != null && backgroundScreen.mouseReleased(originalX, originalY, button);
     }
 
     @Override
     public void mouseMoved(double mouseX, double mouseY) {
         if (locked) return;
 
+        double originalX = mouseX;
+        double originalY = mouseY;
         double s = mc.getWindow().getScaleFactor();
         mouseX *= s;
         mouseY *= s;
 
         root.mouseMoved(mouseX, mouseY, lastMouseX, lastMouseY);
+        if (backgroundScreen != null) backgroundScreen.mouseMoved(originalX, originalY);
 
         lastMouseX = mouseX;
         lastMouseY = mouseY;
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
+        if (backgroundScreen != null && backgroundScreen.mouseDragged(mouseX, mouseY, button, deltaX, deltaY)) return true;
+        return super.mouseDragged(mouseX, mouseY, button, deltaX, deltaY);
     }
 
     @Override
@@ -173,12 +214,20 @@ public abstract class WidgetScreen extends Screen {
             return true;
         }
 
-        return super.keyReleased(keyCode, scanCode, modifiers);
+        if (super.keyReleased(keyCode, scanCode, modifiers)) return true;
+        return backgroundScreen != null && backgroundScreen.keyReleased(keyCode, scanCode, modifiers);
     }
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (locked) return false;
+
+        // Escape always closes the top Meteor GUI first when a handled screen (container/inventory)
+        // is layered underneath; the handled screen remains open and becomes current again.
+        if (backgroundScreen != null && keyCode == GLFW_KEY_ESCAPE && shouldCloseOnEsc()) {
+            close();
+            return true;
+        }
 
         boolean shouldReturn = root.keyPressed(keyCode, modifiers) || super.keyPressed(keyCode, scanCode, modifiers);
         if (shouldReturn) return true;
@@ -229,7 +278,29 @@ public abstract class WidgetScreen extends Screen {
             return true;
         }
 
+        // While a container/inventory is layered underneath, unhandled keys go to it first (e.g.
+        // E closes a chest/inventory under the Meteor GUI without closing the GUI).
+        if (backgroundScreen != null) {
+            return backgroundScreen.keyPressed(keyCode, scanCode, modifiers);
+        }
+
+        // Opening the player inventory while the Meteor GUI is on top: keep the GUI visible and
+        // layer the inventory underneath it instead of doing nothing or closing the GUI.
+        if (keyCode == GLFW_KEY_E && Utils.canUpdate() && !locked && !isTextBoxFocused()
+            && mc.options != null && mc.options.inventoryKey.matchesKey(keyCode, scanCode)) {
+            ScreenLayering.attachBackground(this, new InventoryScreen(mc.player));
+            return true;
+        }
+
         return false;
+    }
+
+    private boolean isTextBoxFocused() {
+        AtomicBoolean focused = new AtomicBoolean(false);
+        loopWidgets(root, widget -> {
+            if (widget instanceof WTextBox textBox && textBox.isFocused()) focused.set(true);
+        });
+        return focused.get();
     }
 
     public void keyRepeated(int key, int modifiers) {
@@ -242,12 +313,15 @@ public abstract class WidgetScreen extends Screen {
     public boolean charTyped(char chr, int keyCode) {
         if (locked) return false;
 
-        return root.charTyped(chr);
+        if (root.charTyped(chr)) return true;
+        return backgroundScreen != null && backgroundScreen.charTyped(chr, keyCode);
     }
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        if (!Utils.canUpdate()) renderBackground(context);
+        Screen background = backgroundScreen;
+        if (background != null) background.render(context, mouseX, mouseY, delta);
+        else if (!Utils.canUpdate()) renderBackground(context);
 
         double s = mc.getWindow().getScaleFactor();
         mouseX *= s;
@@ -298,6 +372,7 @@ public abstract class WidgetScreen extends Screen {
     @Override
     public void resize(MinecraftClient client, int width, int height) {
         super.resize(client, width, height);
+        if (backgroundScreen != null) backgroundScreen.resize(client, width, height);
         root.invalidate();
     }
 
@@ -315,6 +390,9 @@ public abstract class WidgetScreen extends Screen {
 
     @Override
     public void removed() {
+        Screen restoreScreen = backgroundScreen != null ? backgroundScreen : parent;
+        backgroundScreen = null;
+
         if (!closed || lockedAllowClose) {
             closed = true;
             onClosed();
@@ -335,7 +413,7 @@ public abstract class WidgetScreen extends Screen {
             if (onClose) {
                 taskAfterRender = () -> {
                     locked = true;
-                    mc.setScreen(parent);
+                    mc.setScreen(restoreScreen);
                 };
             }
         }

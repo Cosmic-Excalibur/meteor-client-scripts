@@ -28,6 +28,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -67,6 +68,7 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
         factories.put(PotionSetting.class, (table, setting) -> potionW(table, (PotionSetting) setting));
         factories.put(StringListSetting.class, (table, setting) -> stringListW(table, (StringListSetting) setting));
         factories.put(BlockPosSetting.class, (table, setting) -> blockPosW(table, (BlockPosSetting) setting));
+        factories.put(BlockPosListSetting.class, (table, setting) -> blockPosListW(table, (BlockPosListSetting) setting));
         factories.put(ColorListSetting.class, (table, setting) -> colorListW(table, (ColorListSetting) setting));
         factories.put(FontFaceSetting.class, (table, setting) -> fontW(table, (FontFaceSetting) setting));
         factories.put(Vector3dSetting.class, (table, setting) -> vector3dW(table, (Vector3dSetting) setting));
@@ -101,12 +103,26 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
     }
 
     private void group(WVerticalList list, SettingGroup group, String filter, List<RemoveInfo> removeInfoList) {
+        boolean hasSubsections = false;
+        for (Setting<?> setting : group) {
+            if (setting.section != null && !setting.section.isBlank()) {
+                hasSubsections = true;
+                break;
+            }
+        }
+
+        if (hasSubsections) {
+            groupWithSubsections(list, group, filter);
+            return;
+        }
+
         WSection section = list.add(theme.section(group.name, group.sectionExpanded)).expandX().widget();
         section.action = () -> group.sectionExpanded = section.isExpanded();
 
         WTable table = section.add(theme.table()).expandX().widget();
 
         RemoveInfo removeInfo = null;
+        String currentSection = null;
 
         for (Setting<?> setting : group) {
             if (!StringUtils.containsIgnoreCase(setting.title, filter)) continue;
@@ -118,6 +134,19 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
                 removeInfo.markRowForRemoval();
             }
 
+            if (visible) {
+                String settingSection = setting.section;
+                if (settingSection != null && !settingSection.isBlank()) {
+                    if (!settingSection.equals(currentSection)) {
+                        table.add(theme.horizontalSeparator(settingSection)).expandX();
+                        table.row();
+                        currentSection = settingSection;
+                    }
+                } else {
+                    currentSection = null;
+                }
+            }
+
             table.add(theme.label(setting.title)).top().marginTop(settingTitleTopMargin()).widget().tooltip = setting.description;
 
             Factory factory = getFactory(setting.getClass());
@@ -127,6 +156,57 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
         }
 
         if (removeInfo != null) removeInfoList.add(removeInfo);
+    }
+
+    /**
+     * Settings grouped by {@link Setting#section} are rendered as collapsible subsections
+     * (horizontal separator + centered title + collapse triangle) inside the main group section.
+     * Each subsection has its own table but shares the same label column width so controls stay
+     * aligned across subsections.
+     */
+    private void groupWithSubsections(WVerticalList list, SettingGroup group, String filter) {
+        Map<String, List<Setting<?>>> sections = new LinkedHashMap<>();
+        List<Setting<?>> visibleSettings = new ArrayList<>();
+        double maxLabelWidth = 0;
+
+        for (Setting<?> setting : group) {
+            if (!StringUtils.containsIgnoreCase(setting.title, filter)) continue;
+
+            boolean visible = setting.isVisible();
+            setting.lastWasVisible = visible;
+            if (!visible) continue;
+
+            String sectionName = setting.section != null && !setting.section.isBlank() ? setting.section : "General";
+            sections.computeIfAbsent(sectionName, k -> new ArrayList<>()).add(setting);
+            visibleSettings.add(setting);
+            maxLabelWidth = Math.max(maxLabelWidth, theme.textWidth(setting.title));
+        }
+
+        if (visibleSettings.isEmpty()) return;
+
+        WSection section = list.add(theme.section(group.name, group.sectionExpanded)).expandX().widget();
+        section.action = () -> group.sectionExpanded = section.isExpanded();
+
+        for (Map.Entry<String, List<Setting<?>>> entry : sections.entrySet()) {
+            String title = entry.getKey();
+            boolean expanded = group.sectionExpandedStates.getOrDefault(title, true);
+
+            WSection subSection = section.add(theme.section(title, expanded)).expandX().widget();
+            subSection.action = () -> group.sectionExpandedStates.put(title, subSection.isExpanded());
+
+            WTable table = subSection.add(theme.table()).expandX().widget();
+
+            for (Setting<?> setting : entry.getValue()) {
+                Cell<WLabel> labelCell = table.add(theme.label(setting.title)).top().marginTop(settingTitleTopMargin());
+                if (maxLabelWidth > 0) labelCell.minWidth(maxLabelWidth);
+                labelCell.widget().tooltip = setting.description;
+
+                Factory factory = getFactory(setting.getClass());
+                if (factory != null) factory.create(table, setting);
+
+                table.row();
+            }
+        }
     }
 
     private static class RemoveInfo {
@@ -199,6 +279,11 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
     private void stringListW(WTable table, StringListSetting setting) {
         WTable wtable = table.add(theme.table()).expandX().widget();
         StringListSetting.fillTable(theme, wtable, setting);
+    }
+
+    private void blockPosListW(WTable table, BlockPosListSetting setting) {
+        WTable wtable = table.add(theme.table()).expandX().widget();
+        BlockPosListSetting.fillTable(theme, wtable, setting);
     }
 
     private <T extends Enum<?>> void enumW(WTable table, EnumSetting<T> setting) {

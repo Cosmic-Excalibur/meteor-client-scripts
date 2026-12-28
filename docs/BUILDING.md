@@ -52,7 +52,7 @@ java -cp build/langtest meteordevelopment.meteorclient.systems.scripts.lang.Lang
 
 预期以退出码 0 结束，并输出形如 `ALL TESTS PASSED: <N> passed, 0 failed` 的结果。
 
-- 自测覆盖词法/语法错误定位、变量作用域、条件/循环/`switch`、函数与递归、列表/映射/字符串方法与内建函数、运算符与真值、`try/catch/finally`/`throw`/`fail`/`assert` 与调用栈、宿主值/原生函数调用、取消检查、参数声明解析等。
+- 自测覆盖词法/语法错误定位、变量作用域、条件/循环/`switch`、函数与递归、列表/映射/字符串方法与内建函数、运算符与真值、`try/catch/finally`/`throw`/`fail`/`assert` 与调用栈、宿主值/原生函数调用、取消检查、参数声明解析（含 `group` 分组与 `blockPosList` 类型）等。
 - 修改语言层后请同时运行 `./gradlew build` 与 `LangSelfTest`；自测不需要启动 Minecraft。自测产物位于 `build/langtest`，属于构建输出，不提交。
 
 ## 4. 验证产物与安装
@@ -61,11 +61,11 @@ java -cp build/langtest meteordevelopment.meteorclient.systems.scripts.lang.Lang
 
 ```bash
 ls -l build/libs/meteor-client-0.5.4-scripts.jar
-unzip -l build/libs/meteor-client-0.5.4-scripts.jar | grep -E 'ScriptManager|ScriptsScreen|WVanillaTextBox|TraversalController|MovementStepMixin'
+unzip -l build/libs/meteor-client-0.5.4-scripts.jar | grep -E 'ScriptManager|ScriptsScreen|WVanillaTextBox|TraversalController|MovementStepMixin|ScreenLayering|BlockPosListSetting|SurfaceSandTask'
 unzip -p build/libs/meteor-client-0.5.4-scripts.jar fabric.mod.json | head -n 8
 ```
 
-应能看到脚本系统与 traversal 类（如 `TraversalController`、`WVanillaTextBox`、`MovementStepMixin` 等）以及 `"id": "meteor-client"`、`"version": "0.5.4"`。`fabric.mod.json` 声明依赖 Java ≥17、Minecraft 1.20/1.20.1、Fabric Loader ≥0.14.21，并内嵌 `fabric-resource-loader-v0` 与 Baritone。
+应能看到脚本系统、脚本页面、界面分层、参数列表与 traversal 类（如 `ScriptManager`、`ScriptsScreen`、`WVanillaTextBox`、`TraversalController`、`MovementStepMixin`、`ScreenLayering`、`BlockPosListSetting`、`SurfaceSandTask` 等）以及 `"id": "meteor-client"`、`"version": "0.5.4"`。`fabric.mod.json` 声明依赖 Java ≥17、Minecraft 1.20/1.20.1、Fabric Loader ≥0.14.21，并内嵌 `fabric-resource-loader-v0` 与 Baritone。jar 内不含 `.mcs` 脚本；脚本由脚本包单独分发（`unzip -l build/libs/meteor-client-0.5.4-scripts.jar | grep '\.mcs'` 应无输出）。
 
 安装步骤：
 
@@ -81,11 +81,11 @@ unzip -p build/libs/meteor-client-0.5.4-scripts.jar fabric.mod.json | head -n 8
 `scripts/` 是附带脚本的编辑源与分发源（仓库 `scripts/` 与发布脚本包）；脚本不打包进 jar。
 
 - **目录结构**：`scripts/` 下为 4 个 `.mcs` 与 `libs/common.mcs`；`libs/` 不列入 Available，脚本以顶层 `import "libs/common.mcs";` 引入。`scripts/` 目录结构即脚本包结构，复制到脚本目录时保留 `libs/`。
-- **版本与元数据**：修改脚本后更新其 `script` 元数据（`version`、`description`/`details`）。当前附带脚本：`desert_sand_collector.mcs` **3.7**（31 个参数；含 `roamWalkFirst`、`speed` 0..30、耐久最坏情况子批、记住已满容器、卸货返回与中断续拾）、`loot_collector.mcs` **1.0**、`string_duper_repair.mcs` **1.0**、`demo_module_borrow.mcs` **1.0**。脚本默认值使用占位值。
+- **版本与元数据**：修改脚本后更新其 `script` 元数据（`version`、`description`/`details`）。当前附带脚本：`desert_sand_collector.mcs` **3.14**（37 个参数、7 个可折叠分组；含夜间庇护所与黎明高跳、`depositPoints` 存储点列表、Air-Jump 优先游走与高速行走、批量合成/放置、拾取/清理与 `minDurability` 停点语义）、`loot_collector.mcs` **1.0**、`string_duper_repair.mcs` **1.0**、`demo_module_borrow.mcs` **1.0**。公开脚本默认值使用占位值（`desert_sand_collector` 的 `worldSeed="0"`、`depositPoints=[]`，以及 `loot_collector`/`string_duper_repair` 的坐标）。
 - **打包**：脚本改动无需重新构建 jar；更新脚本包即可：
 
   ```bash
-  zip -r meteor-client-scripts-v0.2.2-alpha-scripts.zip scripts
+  zip -r meteor-client-scripts-v0.2.3-alpha-scripts.zip scripts
   ```
 
   核对 zip 含 `scripts/` 下的 4 个 `.mcs` 与 `scripts/libs/common.mcs`。
@@ -94,12 +94,12 @@ unzip -p build/libs/meteor-client-0.5.4-scripts.jar fabric.mod.json | head -n 8
 
 ## 6. 发布检查清单（维护者）
 
-1. **版本与元数据**：发布标签与 README/CHANGELOG 一致；jar 基础版本保持 `0.5.4`（`gradle.properties` 的 `mod_version`），mod id 为 `meteor-client`；脚本版本与脚本元数据一致（`desert_sand_collector` 3.7、31 个参数，其余 1.0）。
-2. **文档**：更新 `CHANGELOG.md`（当前版本条目、变更与已知限制）、`README.md`/`README_CN.md`（当前版本、安装、脚本、文档入口与安全提醒）、`NOTICE.md`，并核对 `docs/` 与源码一致（语言/API/traversal/速度 0..30/Air-Jump/Step/脚本 3.7）。
+1. **版本与元数据**：发布标签与 README/CHANGELOG 一致；jar 基础版本保持 `0.5.4`（`gradle.properties` 的 `mod_version`），mod id 为 `meteor-client`；脚本版本与脚本元数据一致（`desert_sand_collector` 3.14、37 个参数、7 个分组，其余 1.0）；脚本包与标签使用 `v0.2.3-alpha`。
+2. **文档**：更新 `CHANGELOG.md`（仅保留当前版本条目、变更与已知限制）、`README.md`/`README_CN.md`（当前版本、安装、脚本、文档入口与安全提醒）、`NOTICE.md`，并核对 `docs/` 与源码一致：语言/API/traversal/速度 0..30/Air-Jump/Step/脚本 3.14；参数分组与折叠、`blockPosList`/`depositPoints`、GUI 分层与 Esc/E；`minDurability` 停点语义（默认 1；只有剩余耐久大于该值才开新块）、宿主 `toolMinDurability`/`inv.bestToolFor` 同步，以及 `nightPickaxeMinDurability` 独立选镐阈值。
 3. **构建与自测**：从干净检出执行 `./gradlew clean build`；运行 `LangSelfTest` 并确认全部通过；在客户端加载 jar 并做一次 `#goto` 与脚本冒烟测试。
-4. **脚本包**：`scripts/` 含 4 个 `.mcs` 与 `libs/common.mcs`；执行 §5 的打包命令并核对 zip 内容。
-5. **标签与 Release**：在 `main` 上创建带注释的标签 `v0.2.2-alpha` 并推送；创建 GitHub prerelease，附件只放 `meteor-client-0.5.4-scripts.jar` 与 `meteor-client-scripts-v0.2.2-alpha-scripts.zip`；Release 描述只列本次更新的简短要点。
-6. **发布后验证**：确认 Release 页与附件可下载、tag 指向发布提交、仓库工作区干净；验证下载的 jar 可启动，脚本包内 `desert_sand_collector.mcs` 为 3.7、`libs/common.mcs` 存在。
+4. **脚本包**：`scripts/` 含 4 个 `.mcs` 与 `libs/common.mcs`；执行 §5 的打包命令并核对 zip 内容；确认 jar 内不含 `.mcs`。
+5. **标签与 Release**：在 `main` 上创建带注释的标签 `v0.2.3-alpha` 并推送；创建 GitHub prerelease，附件只放 `meteor-client-0.5.4-scripts.jar` 与 `meteor-client-scripts-v0.2.3-alpha-scripts.zip`；Release 描述只列本次更新的简短要点。
+6. **发布后验证**：确认 Release 页与附件可下载、tag 指向发布提交、仓库工作区干净；验证下载的 jar 可启动，脚本包内 `desert_sand_collector.mcs` 为 3.14、`libs/common.mcs` 存在。
 7. **不要提交**：`build/`、`.gradle/`、本地日志、缓存、凭据、服务器地址、世界种子或坐标；公开文档只写产品、用法、架构与变更。
 
 ## 7. 常见构建问题

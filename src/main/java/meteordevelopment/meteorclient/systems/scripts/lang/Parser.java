@@ -19,9 +19,9 @@ import java.util.Set;
  */
 final class Parser {
     private static final Set<String> PARAM_TYPES = Set.of(
-        "int", "double", "bool", "string", "blockPos", "vec3", "item", "itemList", "blockList", "stringList");
+        "int", "double", "bool", "string", "blockPos", "blockPosList", "vec3", "item", "itemList", "blockList", "stringList");
     private static final Set<String> METADATA_FIELDS = Set.of("description", "details", "author", "version");
-    private static final Set<String> RANGE_TYPES = Set.of("int", "double", "string", "itemList", "blockList", "stringList");
+    private static final Set<String> RANGE_TYPES = Set.of("int", "double", "string", "itemList", "blockList", "stringList", "blockPosList");
     /**
      * Keyword tokens are not identifiers, but host values may expose members named like keywords
      * (for example a module's {@code script} flag) and map keys may use identifier-like keywords.
@@ -39,6 +39,9 @@ final class Parser {
     private final Map<String, Object> metadata = new LinkedHashMap<>();
     private final List<Stmt> statements = new ArrayList<>();
     private boolean hasMetadata;
+    private String currentGroup;
+    private int groupParamCount;
+    private Token currentGroupToken;
 
     private int loopDepth;
     private int switchDepth;
@@ -56,6 +59,12 @@ final class Parser {
     ScriptProgram parseProgram() throws ScriptParseException {
         while (!check(Token.Type.EOF)) {
             Token t = peek();
+            // `group "Title";` is a contextual top-level directive (not a keyword so scripts may
+            // still use `group` as an identifier). It applies to all following params.
+            if (t.type == Token.Type.IDENT && t.text.equals("group") && peek(1).type == Token.Type.STRING) {
+                parseGroupDecl();
+                continue;
+            }
             switch (t.type) {
                 case SCRIPT:
                     parseMetadata();
@@ -74,7 +83,26 @@ final class Parser {
                     break;
             }
         }
+        if (currentGroup != null && groupParamCount == 0) {
+            throw error(currentGroupToken, "Group '" + currentGroup + "' must contain at least one parameter");
+        }
         return new ScriptProgram(fileName, metadata, params, statements, functions);
+    }
+
+    private void parseGroupDecl() throws ScriptParseException {
+        if (currentGroup != null && groupParamCount == 0) {
+            throw error(currentGroupToken, "Group '" + currentGroup + "' must contain at least one parameter");
+        }
+        Token groupTok = advance(); // contextual 'group' identifier
+        Token titleTok = expect(Token.Type.STRING, "group title string after 'group'");
+        String title = (String) titleTok.value;
+        if (title == null || title.isBlank()) {
+            throw error(titleTok, "Group title must not be blank");
+        }
+        expect(Token.Type.SEMICOLON, "';' after group declaration");
+        currentGroup = title;
+        currentGroupToken = groupTok;
+        groupParamCount = 0;
     }
 
     // ------------------------------------------------------------------
@@ -125,7 +153,7 @@ final class Parser {
         String type = typeTok.text;
         if (!PARAM_TYPES.contains(type)) {
             throw error(typeTok, "Unknown parameter type '" + type
-                + "' (expected one of: int, double, bool, string, blockPos, vec3, item, itemList, blockList, stringList)");
+                + "' (expected one of: int, double, bool, string, blockPos, blockPosList, vec3, item, itemList, blockList, stringList)");
         }
 
         expect(Token.Type.EQ, "'=' and a default value for parameter '" + name + "'");
@@ -190,7 +218,8 @@ final class Parser {
             rangeMax = maxValue;
         }
 
-        params.add(new ParamDecl(name, type, description, defaultValue, rangeOk, rangeMin, rangeMax, paramTok.line, paramTok.column));
+        params.add(new ParamDecl(name, type, description, defaultValue, rangeOk, rangeMin, rangeMax, currentGroup, paramTok.line, paramTok.column));
+        if (currentGroup != null) groupParamCount++;
     }
 
     private Object validateParamDefault(String name, String type, Object literal, Token defaultTok) throws ScriptParseException {
@@ -222,6 +251,26 @@ final class Parser {
                         throw error(defaultTok, "Default value for parameter '" + name + "' of type blockPos must contain only integers, got " + Values.typeName(element));
                     }
                     result.add(element);
+                }
+                return result;
+            }
+            case "blockPosList": {
+                if (!(literal instanceof List<?> list)) {
+                    throw error(defaultTok, "Default value for parameter '" + name + "' of type blockPosList must be a list of [x, y, z] integer lists, got " + Values.typeName(literal));
+                }
+                ArrayList<Object> result = new ArrayList<>(list.size());
+                for (Object element : list) {
+                    if (!(element instanceof List<?> point) || point.size() != 3) {
+                        throw error(defaultTok, "Default value for parameter '" + name + "' of type blockPosList must contain only [x, y, z] integer lists");
+                    }
+                    ArrayList<Object> coords = new ArrayList<>(3);
+                    for (Object coordinate : point) {
+                        if (!(coordinate instanceof Long)) {
+                            throw error(defaultTok, "Default value for parameter '" + name + "' of type blockPosList must contain only integer coordinates, got " + Values.typeName(coordinate));
+                        }
+                        coords.add(coordinate);
+                    }
+                    result.add(coords);
                 }
                 return result;
             }

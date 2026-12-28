@@ -1,181 +1,88 @@
-// Desert Sand Collector: an infinite sand-gathering script for desert biomes using an
-// Efficiency V diamond/netherite shovel.
+// Desert Sand Collector (MCScript): gathers surface sand in a 1.20.1 Overworld desert, stores it
+// at the nearest configured storage point, and can build a sandstone shelter to sleep through
+// the night and make a high jump at dawn.
 //
-//  * Activation checks: player in a desert biome, seed-based 1.20.1 desert map agrees, and an
-//    Efficiency V diamond/netherite shovel with at least `minDurability` remaining durability is
-//    in the inventory (it is selected once here). Mining stops when durability goes just below
-//    `minDurability` (at `minDurability - 1`) and never goes lower; the crossing block is allowed.
-//  * Configuration: set `worldSeed` (and `desertY` = 256 or 316), `depositPos` and
-//    `containerBlocks` for your world and storage area. The defaults for worldSeed/depositPos are
-//    placeholders.
-//  * Search: roams unchecked cells of the connected desert region (seed-based multi-noise map,
-//    equivalent to the vanilla 1.20.1 biome lookup), scans loaded surface sand, always prefers
-//    the NEAREST sand cluster (larger clusters only break ties), and enters the mining phase as
-//    soon as any eligible surface sand block is within reach - including while walking past sand
-//    (Baritone paths stop early when reachable sand appears). It approaches a sand column at its
-//    side/base instead of its top.
-//  * High-speed traversal and roaming: Baritone plans routes; when the user's Speed module is
-//    active in Vanilla mode with only-on-ground disabled, or the script's `speed` is active, the
-//    host's traversal controller executes custom-goal paths tightly in order at the configured
-//    speed. It arrives exactly on turn/takeoff/landing centres and the goal block, steers parkour
-//    and falling/descending arcs, delegates break/place/Pillar/Downward moves to Baritone, yields
-//    water/PILLAR or other physics-blocked segments back to original Baritone, and replans from
-//    the current position after knock-offs, stale paths, off-route movement or oscillation (with
-//    bounded replans and explicit failure/cancel). With Meteor Speed it only throttles Speed's
-//    own horizontal vector down (same direction, never above the configured speed); with the
-//    script's `speed` it drives that requested speed directly. Vertical jump/fall physics is
-//    vanilla and Step handles full-block stairs. A standing player's 0.6-wide box may overhang a
-//    block by 0.3 (support range blockCoord-0.3..+1.3, centre +/-0.8; a face-touching zero-overlap
-//    position is not support). Other Speed modes use the fallback follower.
-//  * Roaming travel: compare a walkable surface route (detour <= 1.6, yDiff <= 1.5) with the
-//    straight line. Simple/geodesic routes are walked: direct walk for short distances, Baritone
-//    with speed for longer ones. Complex routes are walked first with Baritone when
-//    roamWalkFirst=true (default), then use pickup-like Air-Jump flight as fallback (or
-//    immediately when roamWalkFirst=false): take off, approach the target in XZ above terrain,
-//    then descend and land; flights are split by airJumpRoamMaxDistance. `speed` applies to
-//    walking (up to 30 b/s through Baritone/traversal; direct walk capped at 20) and flight
-//    (capped at 20). Proactive-AirJump/escape logic remains as fallback.
-//  * Mining: completely stationary. Clears reachable surface sand highest-layer first with a
-//    pipelined batch miner, keeps the block(s) under the player for a dedicated foot-column
-//    descent, handles falling sand while it is still an entity (ignores it and mines other blocks;
-//    waits for it only when nothing else remains), and never descends into caves/void. Only
-//    eligible (surface, on-ground, not-in-a-cave) sand is mined: underground player positions are
-//    climbed out of first.
-//  * Descent lower bound: after clearing other reachable sand, a foot descent run goes down at
-//    least 3 blocks (or until non-sand/unsafe/void) before reachable other sand at or above the
-//    last mined block may pause it and start a clearing round again. The foot column is mined in
-//    top-down batches of up to 3 contiguous safe blocks (vertical interval 0), then the player
-//    falls once per batch.
-//  * Durability threshold: `minDurability` is the lowest durability at which a new block may
-//    start. Below it, no new block is started, so mining stops at `minDurability - 1`; the block
-//    that crosses the threshold is allowed. For example, with threshold 2, mining stops at 1.
-//    To avoid reading durability after every block, each block is assumed to cost at most 1
-//    durability and work is split into worst-case-safe sub-batches. Between sub-batches the script
-//    waits for the server's durability update and reads durability again. When no block is safe,
-//    it switches to a spare shovel with Efficiency V and at least minDurability remaining, or
-//    fails with a clear message. The host enforces the same worst-case budget per call.
-//  * Collection: greedy pickup - each step heads to the currently nearest sand drop within
-//    collectRadius (farther drops are ignored). Cave/deep-underground drops are ignored. Easy
-//    ground drops (small y difference and a walkable surface route whose detour from the straight
-//    line is within the route limits) are collected on foot: direct walking for short distances,
-//    Baritone for longer ones. Other ground drops are fetched with a straight-line Air-Jump
-//    pickup flight when useAirJump is on: cruise above terrain/drop Y (only jumping when needed),
-//    align to the drop block centre, descend, and either make one landing Air Jump or land
-//    directly with No Fall; then dig down the sand column if the drop is still covered, retrying
-//    adjacent XZ positions (moving by digging adjacent sand on retries). Give up after
-//    pickupGiveUpAttempts target positions unless the drop moves to an untried xyz. Per-entity
-//    attempt state is kept in the script's cache across deactivations.
-//  * Containers: when the inventory is full, error if no sand, otherwise go to depositPos and
-//    walk to every container whose block type is selected in containerBlocks (Meteor block
-//    selector; default: chests, trapped chests, barrels and all shulker boxes), filling each
-//    until it can accept no more sand. A normal "containers full" stop only happens after every
-//    selected container has been opened and verified to have no room for sand; unopened/unfilled
-//    containers are reported, and containers that are unselected or outside depositRadius are
-//    listed as skipped. Containers verified full are remembered for the rest of the script run
-//    and skipped on later deposits. Restart the script if containers are manually emptied.
-//  * Cave safety: drops that fell into caves/under overhangs or deep shafts/ravines are ignored,
-//    Air Jump is never used to move downward, Baritone movement refuses to start while underground
-//    and aborts as soon as it enters a cave, and escape first walks to the nearest reachable
-//    open-sky exit (roof edge/overhang/cave mouth) or rim. If no exit can be reached, the script
-//    fails instead of roaming deeper into the cave.
-//  * Step: when Meteor's Step module is active, or the script's `useStep` is enabled (the script
-//    borrows Meteor's Step module at height 1.0 while running if it is not already active),
-//    roaming walks up full blocks instead of jumping. Baritone is told not to jump for one-block
-//    ascents (Step syncs assumeStep/sprintAscends; a movement mixin clears forced jumps for
-//    steppable rises), and the script skips its proactive Air-Jump shortcut for one-block climbs.
-//    Meteor's Step height setting still applies: heights above 1 allow the client to step up
-//    several blocks at once, but Baritone's path finder only plans one-block rises and servers
-//    may reject very large step-ups, so the script uses only normal one-block stepping for
-//    pathing.
-//  * Air Jump: fast burst climbing. Rapid air jumps until shortly before the server's
-//    consecutive-floating kick threshold, then stop jumping for long enough to produce falling
-//    packets (which reset the counter), then resume. This allows unlimited ascent; it is used for
-//    pit/cave escape and during roaming/approach: when a target is higher than the player or
-//    Baritone stalls/fails on a ledge, the script Air-Jumps there instead of relying only on
-//    walking and Baritone's normal 1-block jump.
-//  * Tool safety: the Efficiency V shovel is re-checked at the start of every mining phase and
-//    before every batch/foot block. If the player selected another slot/item or the shovel broke,
-//    the batch stops immediately (host-side tool check), a valid spare shovel is selected, or the
-//    script fails instead of mining bare-handed.
-//  * Normal roaming has NO timeout anywhere/at any stage: it only stops on arrival, cave/
-//    underground abort, or after lingering near the same spot for a long time. In that case the
-//    script applies position corrections (escape overhead/corner, jump + side/back step, Air
-//    Jump) and fails with a clear "Stuck while roaming" error if the player still barely moves.
-//  * Non-network mining failures: a block whose mining does not complete (server rejected /
-//    briefly out of reach / protected; NOT a network failure) is retried a couple of times, then
-//    skipped for a short while; the script never aborts for it. Network/runtime cancellation still
-//    stops the script.
-//  * Deposit return: returning to `depositPos` uses the same roaming approach as searching.
-//    When `speed > 0` and Air-Jump roaming is enabled, it prioritizes speed + Air-Jump flight:
-//    unsafe/pit positions are escaped first, then Air-Jump moves toward `depositPos` in
-//    `airJumpRoamMaxDistance` steps with `speed` applied in the air (proactive climb for elevated
-//    targets, as in search); if Air-Jump cannot be used (covered/underground, target far below,
-//    or stuck) it falls back to Baritone roaming with `speed` (which itself keeps Air-Jump as a
-//    fallback). With `speed=0`, proactive Air-Jump is only used when the deposit point itself is
-//    higher than the player, matching search-stage behavior.
-//  * Deposit interruption: a full-inventory deposit interrupts the current flow. If unpicked sand
-//    drops remain around the trigger position, after depositing the script returns there, resumes
-//    the pickup stage until done (or interrupted again by a full inventory), and only then starts
-//    a new search phase. If no unpicked drops remain at trigger time, it starts a new search
-//    phase directly without returning.
-//  * Logging: with `debug=false` the client log only gets warnings/errors, script module
-//    start/stop lines and rare state changes; detailed script and host task diagnostics (mining
-//    phases, selected shovel, pickup, Air Jump, speed changes, ...) are written only when
-//    `debug=true`. Warnings, errors and start/stop are always recorded.
-//  * Baritone constraints: scripts obey Baritone's chat control: #stop/#cancel stop running
-//    scripts; #pause pauses them (timeouts frozen) and #resume resumes them. Pause state is polled
-//    from Baritone, so pauses from other sources are honored too.
-//  * Cache: checked search cells per connected desert region, with a lifetime counted in script
-//    deactivations and refreshed by any region update; local file or in-memory (persistCache).
-//  * Tunable pacing: mineInterval, pickupInterval, stageInterval and operationInterval default
-//    to 0 (as fast as the game allows) and can be raised if a server/connection needs breathing
-//    room. Only game-required waits (block confirmation, landing, item pickup) remain.
+// Before starting, set worldSeed (the default 0 is a placeholder), desertY (256 or 316),
+// depositPoints (one or more storage coordinates; empty is allowed, but deposits need a point),
+// and containerBlocks for your storage area. Parameter subsections can be collapsed in the
+// settings screen.
 //
-// Only overworld 1.20.1 surface biomes are supported; seed must be supplied (the client does not
-// receive the raw server seed).
+// Night shelter, batch crafting/placement, Air-Jump terrain climbing, seed-based desert-region
+// calculation, and time-sliced sand scanning are described in the script details and the User
+// Guide.
 
 script "Desert Sand Collector" {
-    description: "Automatically farms surface sand in a 1.20.1 desert: searches with high-speed Baritone walking and Air Jump, mines fast sand batches, collects drops on foot or by Air Jump, and fills selected containers.";
-    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster. Before starting, set worldSeed, desertY (256 or 316 for 1.20.1), depositPos and containerBlocks for your world and storage area; the default worldSeed and depositPos are placeholders. containerBlocks selects which containers are filled (default: chests, trapped chests, barrels and all shulker boxes).\n\nRequirements: an Overworld desert biome, a valid worldSeed and desertY, an Efficiency V diamond or netherite shovel with at least minDurability remaining durability, and free inventory slots or selected containers. Only Overworld surface sand is handled.\n\nRoaming and pathing: normal roaming has no timeout. Simple walkable routes are walked directly for short distances or with Baritone at the configured speed for longer distances. For complex routes, roamWalkFirst=true (default) tries walking first and falls back to Air-Jump flight if walking fails; roamWalkFirst=false tries Air-Jump first. If the player lingers near the same spot, the script makes a few position corrections and then stops with a clear stuck error. The speed parameter is in blocks per second: Baritone moves use 0..30, while direct walking and Air-Jump are capped at 20. If your own Speed module is active, it takes precedence. Step is borrowed while running when useStep is enabled (default), so Baritone can walk up full blocks instead of jumping.\n\nMining: the script stays stationary and clears reachable surface sand from the top down, then digs a foot column down at least 3 blocks per descent run in batches of up to 3 blocks. Unsafe fluid, cave or void situations stop the descent. Blocks that fail to mine because of server rejection, protection or a brief reach issue (not a network failure) are retried and skipped for a short while instead of stopping the script.\n\nDurability: minDurability is the lowest durability at which the script will still start a new block. Once remaining durability is below it, no new block is started, so mining stops at minDurability - 1; the block that crosses the threshold is allowed. For example, if you set the threshold to 2, mining stops when durability reaches 1. To avoid reading durability after every block, the script assumes each block costs at most 1 durability and splits work into safe sub-batches, waiting for the server's durability update between them. When no safe block remains, it switches to a spare Efficiency V shovel with enough remaining durability, or stops with a clear message. The default minDurability=1 means the stop point is 0, so the final block can break the tool before it switches. Prepare a spare shovel if you want to protect the main one.\n\nDrop pickup: cave and deep underground drops are ignored. If a ground drop is close in height and has a short walkable path, the script walks to it; otherwise it flies there with Air-Jump (cruise above terrain, align to the drop, descend and land). If the drop is still not picked up after landing, it digs down the sand column and tries adjacent positions, then gives up after the configured attempts unless the drop moves somewhere new.\n\nContainers and deposit: when the inventory is full, the script goes to depositPos and fills every selected container within depositRadius until it can accept no more sand. Containers that are full are remembered for the rest of the run and skipped on later deposits; manually empty them and restart the script if needed. A normal stop happens only after every selected container is verified full. If the inventory became full while sand drops were still lying near that spot, the script returns there after depositing, continues pickup, and resumes searching afterwards. If returning to depositPos fails, the script stops with an error; if returning to the pickup spot fails, it warns and picks up near the deposit area instead.\n\nOther behavior: keep AutoEat's pause-baritone option enabled (default) so eating does not fight the script for the held slot. With debug=false (default) only warnings/errors, start/stop lines and rare state changes are logged; debug=true writes detailed progress. The script follows Baritone commands #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface approximation, not Baritone's exact planner. Air-Jump flight is straight-line and may fail on covered or unreachable drops. Strict anti-cheat servers may reject custom speed or Air-Jump. The script changes client-side state only; use it only where automation is allowed.";
+    description: "Automatically searches and mines sand in a 1.20.1 desert, collects the drops, deposits at the nearest storage point, and can build a shelter to sleep through the night and jump high at dawn.";
+    details: "Desert Sand Collector automatically farms surface sand in a 1.20.1 desert world. It uses the configured world seed to find the connected desert region and roams unchecked area cells, always preferring the nearest eligible surface sand cluster. Configure worldSeed, desertY (256 or 316 for 1.20.1), depositPoints (one or more storage coordinates; set your own storage points; empty is allowed) and containerBlocks before starting. The default worldSeed (0) is a placeholder; set it to your world seed before starting. containerBlocks selects which containers are filled (default: chests, trapped chests, barrels and all shulker boxes).\n\nRequirements: an Overworld desert biome, a valid worldSeed and desertY, an Efficiency V diamond or netherite shovel with more than minDurability remaining durability (so it can mine at least one block without going below minDurability), and free inventory slots or selected containers. Only Overworld surface sand is handled.\n\nRoaming: Air-Jump is tried first. If the walking route is close to the straight or 3D geodesic route (a route may climb more than one block in total), the script walks with normal/high-speed Baritone instead. Staying inside a small radius of the same spot for too long switches from Air-Jump to ground walking, or from ground walking to Air-Jump, and both modes are tried before position corrections become the last resort. Air-Jump travel is one continuous flight per leg: it does not stop to stand on the ground between parts, while its burst/recover cycle still avoids the server's flight-kick check. Normal flights cruise at the terrain height along the route plus 2.5 blocks; only when the player actually collides with a taller blocker that appeared ahead does the flight raise its cruise height just enough to clear that obstacle (up to a collision ceiling), rather than flying high all the time. The speed parameter is in blocks per second: Baritone moves use 0..30, direct walking and Air-Jump are capped at 20. If your own Speed module is active, it takes precedence. Step is borrowed while running when useStep is enabled; Jesus can be borrowed with useJesus (an already-active Jesus module is always used).\n\nTools: a suitable shovel is chosen from the main hand first, then the nine hotbar slots (switching the selected slot without moving the item), then the main inventory. With searchShovelAtStorage enabled, if no suitable shovel is in the inventory the script visits the nearest storage point, looks in selected containers, swaps a usable shovel with an unsuitable shovel in the inventory, or moves it into an empty slot. Pickaxes used for the night shelter follow the same main-hand, hotbar, inventory order.\n\nMining and durability: the script stays stationary, clears reachable surface sand from the top down, then digs a foot column down at least 3 blocks per descent run in batches of up to 3 blocks. Unsafe fluid, cave or void situations stop the descent. Blocks that fail to mine because of server rejection, protection or a brief reach issue (not a network failure) are retried and skipped for a short while instead of stopping the script. minDurability is the minimum remaining durability the shovel is allowed to reach: mining stops at exactly minDurability and never goes below it. A shovel is only used to start new blocks while its remaining durability is greater than minDurability. For example, with minDurability=2 a shovel at durability 3 can mine one block (down to 2) and then stops; a shovel already at 2 is not used to start new blocks. The default 1 stops mining at durability 1 so the tool is not allowed to break. Work is split into safe sub-batches so even if every block costs 1 durability the tool cannot go below minDurability; when no safe block remains the script switches to a spare shovel or stops with a clear message.\n\nPickup and deposit: cave and deep underground drops are ignored. A ground drop with a short walkable route is collected on foot; otherwise Air-Jump flight is used. A pickup interrupted by a full inventory is deferred without consuming an attempt or marking the drop given up. When the inventory is full, the script goes to the nearest storage point and fills selected containers within depositRadius (measured from that storage point); full containers are remembered and skipped on later deposits. If eligible sand drops were still unpicked near the interrupt position before depositing, the script returns there afterwards even if those chunks unloaded while it was away, and continues pickup before searching again.\n\nNight shelter (avoidNight): when night starts while you are in the overworld desert, the script tries to make a safe shelter. It needs 27 sandstone (or 108 sand to craft them in the 2x2 grid) and any color bed. With a bed already in the inventory, it compares the nearest sand interest with the nearest unvisited storage point; without a bed it skips searching/mining and only checks storage points for a bed and materials. Containers are checked for sandstone first, then sand. All missing sandstone is crafted in one batch (the 2x2 grid still yields one sandstone per craft); the batch retries interrupted crafting automatically and makes room by merging sand stacks, dropping the least-count sand stack if needed, dropping stacks that are immediately picked up again, and moving away if pickup keeps happening. It searches from the player outward for the nearest usable bed site: only two solid support blocks under the bed, clear space for the bed/player/roof, and a reachable stand spot are required, so gaps or uneven blocks around the bed do not reject the site. It walks directly to a stand spot when possible, places the bed, and builds a sandstone shell of up to 27 blocks: the 6 ground-level extensions are best-effort (unsupported gaps are skipped), the 6 walls for each of the three layers from the bed to eye level are placed in a verified batch with a retry pass (the bed itself and lower wall blocks provide support when ground extensions are missing), and an auxiliary block plus 2 roof blocks close the top. Existing blocks that cannot be replaced by placing are skipped. The player sleeps in the bed until dawn; getting up early does not stop the wait and the script does not put the player back to bed. At dawn it mines only the sandstone placed by the script (with a pickaxe at or above nightPickaxeMinDurability; otherwise by hand with no sandstone drops), switches to a non-tool item to break the bed, and starts collecting the remaining drops immediately with bed drops first and sandstone second; items the game auto-picks while mining are already in the inventory. Pickup waits for falling/late-spawning drops, lets stackable sandstone merge without requiring an empty slot, skips a temporarily unreachable drop so other drops are still collected, uses Air-Jump for drops on ledges or in shallow holes, and retries before the high jump plus after cleanup/high jump; if drops still cannot be picked up it says so in chat. If the flow is abandoned for any reason, the reason is shown in chat, the script removes its own bed/shell if already placed and collects their drops, and the flow is not retried until the next night; normal sand collection continues. If hostile mobs or another sleep restriction prevent sleeping, the script keeps the shelter and bed intact, stays inside and waits for dawn, then runs the normal dawn cleanup; the shell keeps mobs out but cannot override the game's sleep checks.\n\nDawn high jump: with dawnHighJump enabled, after the shelter cleanup the script checks the player's own column and then nearby columns outward for open sky, enables High Jump (jump multiplier dawnJumpMultiplier) and No Fall, climbs to dawnJumpHeight blocks above the starting height using monitored single jumps, jumping again only after a clear falling window and stopping immediately once the target height is reached; it never jumps during the final descent and continues normal collection after landing.\n\nOther behavior: seed-based desert-region calculations run on the script worker thread and are cached between activations, and world sand scans are time-sliced across client ticks to keep the UI responsive when the script is enabled. Parameter subsections can be collapsed and expanded in the settings screen. When a container or the player inventory opens while a Meteor GUI screen is open, the Meteor screen stays on top of it and Esc closes the Meteor screen first. Keep AutoEat's pause-baritone option enabled so eating does not fight the script for the held slot. debug=false logs only warnings/errors, start/stop and rare state changes; debug=true writes detailed progress. The script follows Baritone commands #stop, #cancel, #pause and #resume. Walking and flight decisions use a walkable-surface approximation, not Baritone's exact planner. Air-Jump flight is straight-line and may fail on covered, unreachable or unusually tall blockers. Strict anti-cheat servers may reject custom speed, Air-Jump or High Jump. The script changes client-side state only; use it only where automation is allowed.";
     author: "Astrageldon114";
-    version: "3.7";
+    version: "3.14";
 }
 
+group "World & Search";
 param worldSeed: string = "0" "World seed as a decimal 64-bit signed integer (Overworld 1.20.1 seed; the client does not receive the raw server seed). Set this to your world seed before starting; the default 0 is a placeholder.";
 param desertY: int = 256 "Y used to sample the seed-based surface biome (use 256 or 316 for 1.20.1; do not use 64)." range 64..316;
 param connectDistance: int = 64 "Desert cells separated by gaps up to this many blocks are treated as one connected desert region." range 0..512;
 param regionCellSize: int = 32 "Coarse grid cell size in blocks for the desert region map and checked-area cache." range 8..128;
 param maxRegionCells: int = 4000 "Maximum coarse cells to flood-fill for the current desert region." range 100..20000;
-param reachLimit: double = 6.0 "Player cap on mining reach; effective reach is min(server max 6.0, reachLimit)." range 2.0..6.0;
-param minDurability: int = 1 "Durability threshold: stop starting new blocks once remaining durability is below this value, so mining stops at minDurability - 1 (the block that crosses it is allowed). For example, if the threshold is 2, mining stops when durability reaches 1. Each mined block is assumed to cost at most 1 durability; work is split into safe sub-batches so the tool cannot go below the threshold, and when no safe block remains the script switches to a spare shovel or fails." range 1..10000;
 param scanRadius: int = 64 "Radius around the player scanned for surface sand while searching." range 16..128;
-param collectRadius: int = 24 "Only sand drops within this distance are collected; farther drops are ignored." range 4..64;
-param depositPos: blockPos = [0, 64, 0] "Block position to move to when depositing sand; selected containers within depositRadius are used. Set this to your storage position; the default [0, 64, 0] is a placeholder.";
-param depositRadius: int = 8 "Radius around depositPos used to find selected container blocks." range 2..24;
-param containerBlocks: blockList = ["minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel", "minecraft:shulker_box", "minecraft:white_shulker_box", "minecraft:orange_shulker_box", "minecraft:magenta_shulker_box", "minecraft:light_blue_shulker_box", "minecraft:yellow_shulker_box", "minecraft:lime_shulker_box", "minecraft:pink_shulker_box", "minecraft:gray_shulker_box", "minecraft:light_gray_shulker_box", "minecraft:cyan_shulker_box", "minecraft:purple_shulker_box", "minecraft:blue_shulker_box", "minecraft:brown_shulker_box", "minecraft:green_shulker_box", "minecraft:red_shulker_box", "minecraft:black_shulker_box"] "Container blocks accepted for deposits, chosen with Meteor's block selector. Default: chest, trapped chest, barrel and all shulker boxes. Also selectable: hopper, dispenser, dropper." range 1..64;
-param persistCache: bool = true "true = save the checked-area cache locally under gameDir/meteor-client/scripts-cache; false = keep it in memory only (cleared on client exit).";
-param cacheLifetime: int = 5 "A desert region's cache is cleared after this many script deactivations without any update to that region." range 1..100;
-param searchTimeout: int = 1200 "Legacy cap for recovery/local moves only (escape walks, container approach). Normal roaming (search/approach/deposit travel) has NO timeout: it stops only on arrival or when the player is truly stuck near one spot after position corrections." range 40..6000;
-param mineInterval: int = 0 "Extra ticks between mined blocks in horizontal batches (0 = fastest; the batch miner otherwise mines one block per confirmed server tick). Vertical foot-descent batches and drop-column digging always use interval 0 (no extra wait) regardless of this setting." range 0..20;
-param pickupInterval: int = 0 "Extra ticks after each pickup before moving to the next nearest drop (0 = continue immediately)." range 0..40;
-param pickupGiveUpAttempts: int = 3 "Number of target XZ positions tried for one drop before giving up (1..10). With Air Jump enabled the first try is the drop block centre, then one-block neighbours (moving via digging adjacent sand); give up unless the drop later moves to a position not among the tried xyz." range 1..10;
-param pickupGiveUpRadius: double = 1.5 "A drop counts as moved when it is farther than this from every recorded failed drop position; combined with the tried-xyz check this resets the give-up state." range 0.25..8.0;
-param speed: double = 0.0 "Optional movement speed (blocks/second, 0 = off; 1..30; Meteor Speed Vanilla uses 5.6 by default): applied while roaming (approach/search/deposit/direct walking) AND in the air for Air-Jump pickup flight and Air-Jump roam/escape (e.g. 12 = 0.6 blocks/tick). Baritone moves use the full 0..30 range (the traversal controller drives this speed directly; the user's own Speed module takes precedence); short direct walks and Air-Jump flight are capped at 20. Not applied while mining or drop digging." range 0.0..30.0;
+
+group "Storage";
+param depositPoints: blockPosList = [] "Storage points; the nearest one is used for deposits. Set your own storage coordinates before starting; empty is allowed, but depositing and storage searches then have nowhere to go." range 0..16;
+param depositRadius: int = 8 "Radius around the selected storage point used to find selected container blocks." range 2..24;
+param containerBlocks: blockList = ["minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel", "minecraft:shulker_box", "minecraft:white_shulker_box", "minecraft:orange_shulker_box", "minecraft:magenta_shulker_box", "minecraft:light_blue_shulker_box", "minecraft:yellow_shulker_box", "minecraft:lime_shulker_box", "minecraft:pink_shulker_box", "minecraft:gray_shulker_box", "minecraft:light_gray_shulker_box", "minecraft:cyan_shulker_box", "minecraft:purple_shulker_box", "minecraft:blue_shulker_box", "minecraft:brown_shulker_box", "minecraft:green_shulker_box", "minecraft:red_shulker_box", "minecraft:black_shulker_box"] "Container blocks accepted for deposits and storage searches, chosen with Meteor's block selector. Default: chest, trapped chest, barrel and all shulker boxes. Also selectable: hopper, dispenser, dropper." range 1..64;
+param searchShovelAtStorage: bool = false "When the inventory has no usable shovel, go to the nearest storage point and search its containers for one. A usable shovel is swapped with an unsuitable shovel in the inventory, or moved into an empty slot.";
+
+group "Mining & Durability";
+param reachLimit: double = 6.0 "Player cap on mining reach; effective reach is min(server max 6.0, reachLimit)." range 2.0..6.0;
+param minDurability: int = 1 "Minimum remaining durability the shovel is allowed to reach: mining stops at exactly this durability and never goes below it. A shovel is used to start new blocks only while its durability is greater than minDurability; for example, minDurability=2 stops at 2 (a shovel at 3 can mine one block), and the default 1 stops at 1 so the tool does not break. Each mined block is assumed to cost at most 1 durability; work is split into safe sub-batches so the tool cannot go below minDurability, and when no safe block remains the script switches to a spare shovel or fails." range 1..10000;
+param mineInterval: int = 0 "Extra ticks between mined blocks in horizontal batches (0 = fastest). Vertical descent batches and drop-column digging use interval 0 regardless of this setting." range 0..20;
 param stageInterval: int = 0 "Extra ticks between phases (mining -> collection -> deposit/search; 0 = immediate)." range 0..100;
 param operationInterval: int = 0 "Extra ticks between individual operations (moves, opening/depositing containers, escape attempts; 0 = immediate)." range 0..40;
-param useStep: bool = true "Use full-block stepping while walking/roaming: when enabled (or when Meteor's Step module is already active, which always counts as enabled) the script borrows Meteor's Step module at height 1.0 while running if needed, and Baritone walks up full blocks without jumping. If Meteor's Step module is active, its own height/safe-step settings are used instead of borrowing.";
-param useAirJump: bool = true "Use fast burst Air-Jump climbing (cycles below the fly-kick threshold) to leave pits or blocked positions; avoids the flight kick. Also enables the smart drop pickup: easy same-level drops with a short walkable route (Baritone-style detour vs straight line) are walked to instead of flown; blocked/high drops use straight-line Air-Jump flight and dig-down.";
-param noFall: bool = false "Use No Fall behavior during Air-Jump drop pickup: skip the pre-landing Air Jump and dig the whole reachable sand column down to the drop. If Meteor's no-fall module is already active, pickup uses No Fall regardless of this setting; enabling this option temporarily activates Meteor's no-fall during pickup and restores it afterwards.";
-param airJumpBurstTicks: int = 50 "Continuous-floating ticks per Air-Jump burst before dropping to reset the server counter (10..70; 50 leaves a wide margin below the server's ~81-tick flight kick)." range 10..70;
+param searchTimeout: int = 1200 "Legacy cap for recovery/local moves only (escape walks, container approach). Normal roaming has no timeout." range 40..6000;
+
+group "Roaming & Air Jump";
+param speed: double = 0.0 "Optional movement speed (blocks/second, 0 = off; 1..30; Meteor Speed Vanilla uses 5.6 by default): applied while roaming and in Air-Jump flight (e.g. 12 = 0.6 blocks/tick). Baritone moves use the full 0..30 range (user Speed takes precedence); direct walks and Air-Jump flight are capped at 20." range 0.0..30.0;
+param useStep: bool = true "Use full-block stepping while walking/roaming: when enabled (or when Meteor's Step module is already active) the script borrows Step at height 1.0 while running if needed, so Baritone walks up full blocks without jumping.";
+param useAirJump: bool = true "Use fast Air-Jump movement for roaming, escapes and drop pickup. Roaming tries Air-Jump first unless the walking route is close to the straight/geodesic route.";
+param useJesus: bool = false "Enable Meteor's Jesus module while the script runs (walk on fluids). If Jesus is already active in Meteor, its functionality is used regardless of this option; borrowed state is restored when the script stops.";
+param airJumpBurstTicks: int = 50 "Continuous-floating ticks per Air-Jump burst before dropping to reset the server counter (10..70; 50 stays well below the server's ~81-tick flight kick)." range 10..70;
 param airJumpRecoverTicks: int = 10 "Ticks without jumping after a burst so falling packets reset the floating counter (6..20; the first falling packet is 6 ticks after the last jump)." range 6..20;
-param airJumpRoam: bool = true "Use Air-Jump-assisted roaming as a fallback/assist: simple/geodesic routes are walked (with speed); complex routes are first walked with Baritone when roamWalkFirst is enabled, then use pickup-like Air-Jump flight if walking fails (or immediately when roamWalkFirst is false); proactive climbs and stuck fallbacks also use Air Jump.";
-param roamWalkFirst: bool = true "Walk complex roaming routes with Baritone and the host's high-speed traversal before trying Air-Jump flight (default true; covers complex terrain, stairs, gaps and turns; set false to try Air-Jump flight first).";
-param airJumpRoamMaxDistance: int = 24 "Maximum horizontal distance per Air-Jump roam flight/jump step (longer targets are reached in several flight steps; proactive climbs also use this limit)." range 4..64;
+param airJumpRoam: bool = true "Allow Air-Jump movement while roaming. Ground walking is used instead when the walking route is close to the straight/geodesic route, or when Air-Jump is unavailable; a lingering player switches between Air-Jump and ground walking.";
+param airJumpRoamMaxDistance: int = 24 "Maximum horizontal distance per Air-Jump hop for proactive climbs, escapes and legacy fallback steps. Continuous roaming flight covers the whole leg without landing." range 4..64;
+
+group "Pickup";
+param collectRadius: int = 24 "Only sand drops within this distance are collected; farther drops are ignored." range 4..64;
+param pickupInterval: int = 0 "Extra ticks after each pickup before moving to the next nearest drop (0 = continue immediately)." range 0..40;
+param pickupGiveUpAttempts: int = 3 "Number of target XZ positions tried for one drop before giving up (1..10). A pickup interrupted by a full inventory does not consume an attempt." range 1..10;
+param pickupGiveUpRadius: double = 1.5 "A drop counts as moved when it is farther than this from every recorded failed drop position, which resets the give-up state." range 0.25..8.0;
+param noFall: bool = false "Use No Fall behavior during Air-Jump drop pickup: skip the pre-landing Air Jump and dig the whole reachable sand column down to the drop. If Meteor's no-fall module is already active, pickup uses No Fall regardless; enabling this option temporarily activates it and restores it afterwards.";
+
+group "Night Shelter";
+param avoidNight: bool = false "When enabled, avoid the night while in the overworld desert: gather 27 sandstone (or 108 sand to craft them) plus a bed, build a sandstone shelter around the bed, sleep until dawn, then mine only the shelter blocks placed by the script and pick up the drops. If the flow is abandoned for any reason, it is not retried until the next night.";
+param nightPickaxeMinDurability: int = 100 "Only pickaxes with at least this remaining durability are used to mine the night shelter at dawn. If none qualifies, sandstone is broken by hand (no drops)." range 1..10000;
+param dawnHighJump: bool = false "After cleaning up the night shelter, find open sky, enable High Jump and No Fall, climb to dawnJumpHeight blocks above the start, then fall and resume normal collection.";
+param dawnJumpHeight: int = 128 "Target vertical climb in blocks for the dawn high jump." range 32..256;
+param dawnJumpMultiplier: double = 8.0 "High Jump jump-multiplier used for the dawn high jump (1..12; values above 12 are capped because one jump would then stay airborne long enough to risk a flight kick)." range 1.0..12.0;
+
+group "Cache & Logging";
+param persistCache: bool = true "true = save the checked-area cache locally under gameDir/meteor-client/scripts-cache; false = keep it in memory only (cleared on client exit).";
+param cacheLifetime: int = 5 "A desert region's cache is cleared after this many script deactivations without any update to that region." range 1..100;
 param debug: bool = false "Write detailed diagnostic messages to the client log (script log.info and host task logs). When false only warnings/errors and script start/stop are logged.";
 
 let SAND = "minecraft:sand";
+let SANDSTONE = "minecraft:sandstone";
 let SERVER_MAX_REACH = 6.0;
 let SHOVELS = ["minecraft:diamond_shovel", "minecraft:netherite_shovel"];
+let ALL_SHOVELS = ["minecraft:wooden_shovel", "minecraft:stone_shovel", "minecraft:iron_shovel", "minecraft:golden_shovel", "minecraft:diamond_shovel", "minecraft:netherite_shovel"];
+let PICKAXES = ["minecraft:wooden_pickaxe", "minecraft:stone_pickaxe", "minecraft:iron_pickaxe", "minecraft:golden_pickaxe", "minecraft:diamond_pickaxe", "minecraft:netherite_pickaxe"];
+let BEDS = ["minecraft:white_bed", "minecraft:orange_bed", "minecraft:magenta_bed", "minecraft:light_blue_bed", "minecraft:yellow_bed", "minecraft:lime_bed", "minecraft:pink_bed", "minecraft:gray_bed", "minecraft:light_gray_bed", "minecraft:cyan_bed", "minecraft:purple_bed", "minecraft:blue_bed", "minecraft:brown_bed", "minecraft:green_bed", "minecraft:red_bed", "minecraft:black_bed"];
+let TOOL_SUFFIXES = ["_pickaxe", "_axe", "_shovel", "_hoe", "_sword"];
+let NIGHT_SANDSTONE = 27;
+let NIGHT_SAND_PER_SANDSTONE = 4;
+let NIGHT_TRIGGER_START = 13000;
+let NIGHT_TRIGGER_END = 23000;
+let NIGHT_DAWN_START = 23460;
+let NIGHT_DAY_START = 1000;
 let CONTAINER_BLOCKS = ["minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel", "minecraft:hopper", "minecraft:dispenser", "minecraft:dropper", "minecraft:shulker_box"];
 let SHULKER_COLORS = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
 let DIRS8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
@@ -215,9 +122,73 @@ let roamWatchSince = 0;
 let roamWatchCorrections = 0;
 let ROAM_STUCK_WINDOW = 140;
 let ROAM_MAX_CORRECTIONS = 2;
+// Roaming: linger detection and Air-Jump/ground mode switching.
+let ROAM_LINGER_RADIUS = 2.5;
+let ROAM_LINGER_TICKS = 100;
+let ROAM_MAX_SWITCHES = 4;
+let roamLingerX = 0.0;
+let roamLingerY = 0.0;
+let roamLingerZ = 0.0;
+let roamLingerSince = 0;
+let roamLingerSwitches = 0;
+let roamMode = "air";
+let storagePoints = [];
+let nightArmed = true;
+let nightInProgress = false;
+let jesusBorrowed = false;
+let dawnBorrowed = false;
+let tempNightNoFall = false;
 
 function logDebug(msg) {
     if (params.debug) log.info("[debug] " + msg);
+}
+
+// ---------------------------------------------------------------------------
+// Storage points (list parameter)
+// ---------------------------------------------------------------------------
+
+function pointDistance(a, b) {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let dz = a.z - b.z;
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// All configured storage points, nearest first (stable insertion sort by 3D distance).
+function sortedStoragePoints(from) {
+    let items = [];
+    for (let p in params.depositPoints) items.add(p);
+    for (let i = 1; i < items.length; i++) {
+        let cur = items[i];
+        let j = i - 1;
+        while (j >= 0 && pointDistance(items[j], from) > pointDistance(cur, from)) {
+            items[j + 1] = items[j];
+            j = j - 1;
+        }
+        items[j + 1] = cur;
+    }
+    return items;
+}
+
+function nearestStoragePoint(from) {
+    let items = sortedStoragePoints(from);
+    if (items.length == 0) return null;
+    return items[0];
+}
+
+function storagePointText(p) {
+    return "(" + p.x + "," + p.y + "," + p.z + ")";
+}
+
+function storagePointsSummary() {
+    let items = params.depositPoints;
+    if (items.length == 0) return "none configured";
+    let out = "";
+    for (let i = 0; i < items.length; i++) {
+        if (i > 0) out = out + "; ";
+        out = out + storagePointText(items[i]);
+    }
+    return out;
 }
 
 function minePosKey(x, y, z) {
@@ -292,14 +263,24 @@ function selectedContainer(id) {
     return params.containerBlocks.contains(id);
 }
 
-function findBestShovel(minDur) {
+function isUsableShovel(item, minDur) {
+    // A shovel may start new blocks only while its remaining durability is strictly greater than
+    // minDurability, so mining can stop exactly at minDurability without ever going below it.
+    return item != null && SHOVELS.contains(item.id) && item.enchantmentLevel("minecraft:efficiency") >= 5 && item.durability > minDur;
+}
+
+function shovelScore(item) {
+    return item.durability + (item.id == "minecraft:netherite_shovel" ? 5000 : 0);
+}
+
+// Best usable shovel in a raw inventory slot range (0..8 hotbar or 9..35 main inventory).
+function findBestShovelRange(minDur, fromSlot, toSlot) {
     let best = null;
     let bestScore = -1;
     for (let it in inv.slots(false)) {
-        if (!SHOVELS.contains(it.id)) continue;
-        if (it.enchantmentLevel("minecraft:efficiency") < 5) continue;
-        if (it.durability < minDur) continue;
-        let score = it.durability + (it.id == "minecraft:netherite_shovel" ? 5000 : 0);
+        if (it.slot < fromSlot || it.slot > toSlot) continue;
+        if (!isUsableShovel(it, minDur)) continue;
+        let score = shovelScore(it);
         if (score > bestScore) {
             bestScore = score;
             best = it;
@@ -308,6 +289,8 @@ function findBestShovel(minDur) {
     return best;
 }
 
+// Selects a shovel: a hotbar shovel is activated by switching the selected hotbar slot (the
+// item is never moved); an inventory shovel is moved to the hotbar and selected.
 function selectShovelSlot(best) {
     let chosen = null;
     if (best.slot < 9) {
@@ -319,32 +302,122 @@ function selectShovelSlot(best) {
     return chosen;
 }
 
-function isUsableShovel(item, minDur) {
-    // a shovel with durability >= minDurability may mine the block that takes it just below
-    // the threshold (to minDurability - 1); a shovel already below the threshold is not used.
-    return item != null && SHOVELS.contains(item.id) && item.enchantmentLevel("minecraft:efficiency") >= 5 && item.durability >= minDur;
+function findUnsuitableShovelRaw() {
+    let best = null;
+    let bestScore = 999999.0;
+    for (let it in inv.slots(false)) {
+        if (it.slot > 35) continue;
+        if (!ALL_SHOVELS.contains(it.id)) continue;
+        if (isUsableShovel(it, int(params.minDurability))) continue;
+        let score = it.durability + (it.id == "minecraft:netherite_shovel" ? 10000 : 0);
+        if (score < bestScore) {
+            bestScore = score;
+            best = it;
+        }
+    }
+    return best;
 }
 
-// Ensures that a valid Efficiency V diamond/netherite shovel with at least minDurability left is
-// in the main hand (it may then mine the crossing block to minDurability - 1). Called at activation, at the start of EVERY mining phase, before every batch
-// and before every foot block. Keeps the current shovel if it still qualifies; otherwise selects
-// the best spare from the whole inventory; fails when no usable shovel remains (never mines
-// bare-handed). Slot selection is retried: a Baritone pause (AutoEat etc.) can change the held
-// slot right after we select the shovel, and host client calls are additionally deferred while
-// paused. Retrying after resume lets the switch settle instead of failing on the first mismatch.
+function firstEmptyRawSlot() {
+    let slots = inv.emptySlots();
+    if (slots.length == 0) return -1;
+    return int(slots[0]);
+}
+
+// Called when the inventory has no usable shovel and searchShovelAtStorage is enabled: walk to
+// the nearest storage point, search its selected containers, and swap a usable shovel with an
+// unsuitable shovel (or move it into an empty slot). Returns true when a usable shovel should
+// now be in the inventory (the caller selects it).
+function ensureShovelFromStorage(minDur, reason) {
+    let sp = nearestStoragePoint(player.pos);
+    if (sp == null) {
+        log.warn("Shovel storage search (" + reason + "): no storage points configured in depositPoints.");
+        return false;
+    }
+    let bad = findUnsuitableShovelRaw();
+    let empty = firstEmptyRawSlot();
+    if (bad == null && empty < 0) {
+        log.warn("Shovel storage search (" + reason + "): inventory is full and contains no unsuitable shovel to swap; cannot take a shovel from storage. Free a slot or carry an unsuitable shovel.");
+        return false;
+    }
+
+    log.info("Shovel storage search (" + reason + "): no usable shovel in inventory; going to nearest storage point " + storagePointText(sp) + ".");
+    let sy = world.surfaceY(sp.x, sp.z);
+    let ty = sy >= 0 ? (sy + 1.0) : sp.y;
+    let arrived = roamReturnTo(sp.x, ty, sp.z, 2, "storage shovel");
+    if (!arrived) {
+        log.warn("Shovel storage search (" + reason + "): could not reach storage point " + storagePointText(sp) + ".");
+        return false;
+    }
+
+    let radius = int(params.depositRadius);
+    let containers = world.containersNear([sp.x, sp.y, sp.z], radius);
+    let candidates = [];
+    for (let b in containers) {
+        if (selectedContainer(b.id) && withinStorageRadius(b.pos, sp, radius)) candidates.add(b);
+    }
+    if (candidates.length == 0) {
+        log.warn("Shovel storage search (" + reason + "): no selected containers within depositRadius=" + radius + " of " + storagePointText(sp) + ".");
+        return false;
+    }
+
+    for (let b in candidates) {
+        let near = false;
+        try { near = ensureNearContainer(b.pos); } catch (e) { logDebug("Shovel storage search: moving to container failed: " + e); }
+        if (!near) continue;
+        let c = null;
+        try { c = container.open(b.pos, { timeoutTicks: 80 }); } catch (e) { logDebug("Shovel storage search: open failed: " + e); }
+        if (c == null) continue;
+
+        let found = null;
+        let foundScore = -1;
+        try {
+            for (let it in c.slots()) {
+                if (isUsableShovel(it, minDur) && shovelScore(it) > foundScore) {
+                    found = it;
+                    foundScore = shovelScore(it);
+                }
+            }
+            if (found != null) {
+                let targetRaw = bad != null ? int(bad.slot) : empty;
+                let okSwap = false;
+                try {
+                    okSwap = c.swap(int(found.slot), targetRaw);
+                } catch (e) {
+                    log.warn("Shovel storage search: swap in container at " + storagePointText(sp) + " failed: " + e);
+                }
+                c.close();
+                if (okSwap) {
+                    log.info("Shovel storage search (" + reason + "): took " + found.id + " (durability " + found.durability + ") from container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") and " + (bad != null ? ("swapped out " + bad.id + " durability " + bad.durability) : "used an empty slot") + ".");
+                    return true;
+                }
+                // Swap failed; keep searching other containers.
+                continue;
+            }
+        } catch (e2) {
+            log.warn("Shovel storage search: reading container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") failed: " + e2);
+        }
+        try { c.close(); } catch (e3) {}
+    }
+
+    log.warn("Shovel storage search (" + reason + "): no usable shovel found in the selected containers near " + storagePointText(sp) + ".");
+    return false;
+}
+
+// Ensures that a valid Efficiency V diamond/netherite shovel with more than minDurability remaining
+// durability is in the main hand (so at least one block can be mined and the tool can stop at
+// minDurability). Priority: main hand -> hotbar (switch the selected slot, never move the item) ->
+// main inventory (move to hotbar) -> optional nearest storage point search. Called at activation,
+// at every mining phase, before batches/foot blocks and before drop digging.
 function ensureShovel(reason) {
     let minDur = int(params.minDurability);
     let wantedSlot = -1;
     let lastDesc = "none";
     let attempts = 0;
     let waited = 0;
+    let triedStorage = false;
 
     while (attempts < 16 && waited < 600) {
-        // AutoEat (and other eating helpers) force the food slot every tick while eating.
-        // AutoEat now also pauses Baritone when a script is active but not pathing, so this
-        // script is frozen (pause-aware sleep does not count wait ticks) until eating ends; this
-        // loop still yields if an eating helper holds the item without pausing (e.g. pause-baritone
-        // disabled), and client calls are deferred by the host while a Baritone pause is active.
         if (player.usingItem) {
             sleep(1);
             waited++;
@@ -359,37 +432,48 @@ function ensureShovel(reason) {
         }
         if (held != null) lastDesc = held.id + " durability " + held.durability;
 
-        let best = findBestShovel(minDur);
-        if (best == null) {
-            if (shovelAtThreshold(held)) {
-                log.info("Durability threshold reached on " + held.id + " (durability " + held.durability + ", minDurability=" + minDur + "); stopped just below the threshold; no spare shovel with at least " + minDur + " remaining durability to switch to.");
+        // 1) Hotbar (0..8): switch the selected slot, never move the item.
+        let hotbarBest = findBestShovelRange(minDur, 0, 8);
+        if (hotbarBest != null) {
+            let chosen = selectShovelSlot(hotbarBest);
+            if (isUsableShovel(chosen, minDur)) {
+                log.info("Selected " + chosen.id + " (durability " + chosen.durability + ") from hotbar slot " + hotbarBest.slot + " for mining (" + reason + ").");
+                return chosen;
             }
-            fail("Requires a diamond or netherite shovel with Efficiency V and at least " + minDur + " remaining durability in the inventory (mining stops just below minDurability=" + minDur + " and never goes below " + (minDur - 1) + "; no usable shovel left). Stopping instead of mining bare-handed.");
-        }
-        wantedSlot = best.slot;
-
-        let oldId = "none";
-        let oldDur = 0;
-        if (held != null) {
-            oldId = held.id;
-            oldDur = held.durability;
+            logDebug("Shovel switch to hotbar slot " + hotbarBest.slot + " did not stick; retrying.");
+            sleep(1);
+            continue;
         }
 
-        let chosen = selectShovelSlot(best);
-        if (isUsableShovel(chosen, minDur)) {
-            let retryNote = "";
-            if (attempts > 1) retryNote = " after retry " + attempts;
-            if (waited > 0) retryNote = retryNote + " (waited " + waited + " tick(s) for AutoEat/item use)";
-            log.info("Selected " + chosen.id + " (durability " + chosen.durability + ") for mining (" + reason + "; main hand was " + oldId + " durability " + oldDur + ")" + retryNote + ".");
-            return chosen;
+        // 2) Main inventory (9..35): move to hotbar and select.
+        let invBest = findBestShovelRange(minDur, 9, 35);
+        if (invBest != null) {
+            let chosen = selectShovelSlot(invBest);
+            if (isUsableShovel(chosen, minDur)) {
+                log.info("Selected " + chosen.id + " (durability " + chosen.durability + ") from inventory slot " + invBest.slot + " for mining (" + reason + ").");
+                return chosen;
+            }
+            logDebug("Shovel switch from inventory slot " + invBest.slot + " did not stick; retrying.");
+            sleep(1);
+            continue;
         }
 
-        let chosenDesc = "none";
-        if (chosen != null) chosenDesc = chosen.id + " durability " + chosen.durability;
-        logDebug("Shovel switch attempt " + attempts + " did not stick (main hand is " + chosenDesc + "); retrying after pause/slot change.");
-        // sleep is pause-aware: if Baritone is paused (e.g. AutoEat while pathing), this blocks
-        // until resume so the next attempt runs after the eating/slot changes have finished.
-        sleep(1);
+        // 3) Optional storage-point search (nearest storage point).
+        if (params.searchShovelAtStorage && !triedStorage) {
+            triedStorage = true;
+            let got = false;
+            try { got = ensureShovelFromStorage(minDur, reason); } catch (e) { log.warn("Shovel storage search failed: " + e); }
+            if (got) {
+                // The caller loop re-checks the hotbar/inventory and selects the acquired shovel.
+                sleep(1);
+                continue;
+            }
+        }
+
+        if (shovelAtThreshold(held)) {
+            log.info("Minimum durability reached on " + held.id + " (durability " + held.durability + ", minDurability=" + minDur + "); stopped at the allowed minimum; no spare shovel with more than " + minDur + " remaining durability to switch to.");
+        }
+        fail("Requires a diamond or netherite shovel with Efficiency V and more than " + minDur + " remaining durability (mining stops at minDurability=" + minDur + " and never goes below it; no usable shovel left). Stopping instead of mining bare-handed.");
     }
 
     let heldNow = inv.heldItem();
@@ -397,25 +481,26 @@ function ensureShovel(reason) {
     fail("Could not switch to the Efficiency V shovel (slot " + wantedSlot + "; main hand is " + lastDesc + " after " + attempts + " attempt(s) / " + waited + " wait tick(s); AutoEat or another module may be holding food or changing the slot; if AutoEat is eating while mining, keep its pause-baritone option enabled).");
 }
 
-// Durability budgeting: the threshold is "switch when durability goes just below minDurability":
-// the block that takes the shovel from minDurability to minDurability - 1 is allowed, the shovel
-// is never mined below minDurability - 1, and once it is at or below minDurability - 1 the next
-// block switches to a spare shovel (or fails if none exists).
+// Durability budgeting: minDurability is the minimum remaining durability the shovel is allowed
+// to reach. A block may only be started while durability is greater than minDurability, so from
+// current durability D at most D - minDurability blocks may be started. Mining stops at
+// minDurability and never goes below it; once at minDurability the next block switches to a spare
+// shovel (or fails if none exists).
 //
 // Worst-case rule (the only assumption is that every mined block can cost 1 durability, which is
 // the worst case in vanilla; Unbreaking can only reduce the loss):
 //   * For a batch of N blocks with current durability D:
-//       - if D - N >= minDurability - 1, mine the whole batch in one call;
-//       - otherwise split it again: each sub-batch mines k = D - minDurability + 1 blocks.
-//         If k <= 0, current durability is already below minDurability (or at the stop point), so
-//         switch to a spare shovel and re-check; otherwise execute that sub-batch, then loop on
-//         the remaining blocks of the batch with the same rule and the newly read durability.
+//       - if D - N >= minDurability, mine the whole batch in one call;
+//       - otherwise split it again: each sub-batch mines k = D - minDurability blocks.
+//         If k <= 0, current durability is already at (or below) minDurability, so switch to a
+//         spare shovel and re-check; otherwise execute that sub-batch, then loop on the remaining
+//         blocks of the batch with the same rule and the newly read durability.
 //   * After each sub-batch, wait for the server's slot/durability update before reading the current
 //     durability again, so the next sub-batch cannot be sized from a stale client value.
-//   * The host additionally enforces a per-call worst-case budget (initial remaining - (minDur - 1))
+//   * The host additionally enforces a per-call worst-case budget (initial remaining - minDurability)
 //     and re-checks the tool before every block as a second line of defence.
 function shovelAtThreshold(item) {
-    return item != null && SHOVELS.contains(item.id) && item.enchantmentLevel("minecraft:efficiency") >= 5 && item.durability >= 0 && item.durability < int(params.minDurability);
+    return item != null && SHOVELS.contains(item.id) && item.enchantmentLevel("minecraft:efficiency") >= 5 && item.durability >= 0 && item.durability <= int(params.minDurability);
 }
 
 // Wait for the server's durability/slot update to reach the client after a sub-batch, so the next
@@ -445,7 +530,7 @@ function emptyMineResult() {
 // caller switch/retry the remaining target blocks.
 function mineBatchSafely(batch, opts, reason) {
     let minDur = int(params.minDurability);
-    let target = minDur - 1;
+    let target = minDur;
     let pending = [];
     for (let p in batch) pending.add(p);
     let agg = emptyMineResult();
@@ -460,17 +545,17 @@ function mineBatchSafely(batch, opts, reason) {
         let n = pending.length;
         if (!unbreakable && d >= 0) {
             if (d - pending.length >= target) {
-                logDebug("Durability budget (" + reason + "): " + held.id + " durability " + d + ", minDurability=" + minDur + " (target " + target + "), batch=" + pending.length + " -> durability - batch = " + (d - pending.length) + " >= " + target + "; mining the whole batch in one call.");
+                logDebug("Durability budget (" + reason + "): " + held.id + " durability " + d + ", minDurability=" + minDur + " (stop at " + target + "), batch=" + pending.length + " -> durability - batch = " + (d - pending.length) + " >= " + target + "; mining the whole batch in one call.");
             } else {
-                let k = d - minDur + 1;
+                let k = d - minDur;
                 if (k <= 0) {
-                    logDebug("Durability budget (" + reason + "): " + held.id + " durability " + d + " is at/below minDurability=" + minDur + " (durability - minDurability + 1 = " + k + "); switching to a spare shovel before mining the remaining " + pending.length + " block(s).");
-                    ensureShovel(reason + " (durability threshold)");
+                    logDebug("Durability budget (" + reason + "): " + held.id + " durability " + d + " is at/below minDurability=" + minDur + " (durability - minDurability = " + k + "); switching to a spare shovel before mining the remaining " + pending.length + " block(s).");
+                    ensureShovel(reason + " (durability minimum)");
                     continue;
                 }
                 n = k;
                 if (n > pending.length) n = pending.length;
-                logDebug("Durability budget (" + reason + "): " + held.id + " durability " + d + ", minDurability=" + minDur + " (target " + target + "), batch=" + pending.length + " -> durability - batch = " + (d - pending.length) + " < " + target + "; sub-batch " + n + " block(s) (durability - minDurability + 1 = " + k + "), " + (pending.length - n) + " block(s) left for the next sub-batch.");
+                logDebug("Durability budget (" + reason + "): " + held.id + " durability " + d + ", minDurability=" + minDur + " (stop at " + target + "), batch=" + pending.length + " -> durability - batch = " + (d - pending.length) + " < " + target + "; sub-batch " + n + " block(s) (durability - minDurability = " + k + "), " + (pending.length - n) + " block(s) left for the next sub-batch.");
             }
         } else {
             logDebug("Durability budget (" + reason + "): " + held.id + " has no durability limit (unbreakable); mining the whole batch of " + pending.length + " block(s) in one call.");
@@ -995,6 +1080,43 @@ function airJumpToward(tx, tz, why) {
 
 // True when the target ground is close enough and at least ~1 block above the player's feet:
 // use Air Jump proactively for this leg instead of relying on Baritone's normal jump.
+// Jesus: walk on fluids. If Meteor's Jesus module is already active, use it regardless of the
+// script option; otherwise borrow it while the script runs when useJesus is enabled.
+function setupJesus() {
+    let active = false;
+    try { active = modules.active("jesus"); } catch (e) { active = false; }
+    if (active) {
+        log.info("Jesus: Meteor's Jesus module is already active; using its settings.");
+        return;
+    }
+    if (!params.useJesus) {
+        logDebug("Jesus: disabled (useJesus=false and Meteor Jesus is not active).");
+        return;
+    }
+    try {
+        modules.attach("jesus");
+        if (modules.active("jesus")) {
+            jesusBorrowed = true;
+            log.info("Jesus: borrowing Meteor's Jesus module while the script runs.");
+        } else {
+            log.warn("Jesus: Meteor's Jesus module did not activate; fluid walking is not enabled.");
+        }
+    } catch (e) {
+        log.warn("Jesus: could not enable Meteor's Jesus module: " + e);
+    }
+}
+
+function restoreJesus() {
+    if (!jesusBorrowed) return;
+    jesusBorrowed = false;
+    try {
+        if (modules.active("jesus")) modules.detach("jesus");
+        log.info("Jesus: restored Meteor's Jesus module to disabled after the script.");
+    } catch (e) {
+        log.warn("Jesus: could not restore Meteor's Jesus module: " + e);
+    }
+}
+
 function stepEnabled() {
     return params.useStep || stepBorrowed || modules.active("step");
 }
@@ -1082,6 +1204,213 @@ function roamWatchClear() {
     roamWatchZ = player.z;
     roamWatchSince = 0;
     roamWatchCorrections = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Smart roaming: Air-Jump first, geodesic-close walking, linger mode switching
+// ---------------------------------------------------------------------------
+
+function roamLingerReset() {
+    let pos = player.pos;
+    roamLingerX = pos.x;
+    roamLingerY = pos.y;
+    roamLingerZ = pos.z;
+    roamLingerSince = world.gameTime;
+}
+
+// True when the player has stayed within ROAM_LINGER_RADIUS of the anchor for
+// ROAM_LINGER_TICKS. The anchor moves only after real progress beyond the radius, so slow
+// oscillation/edge jitter still counts as lingering. Resets the window when it fires.
+function roamLingerCheck(why) {
+    if (roamLingerSince == 0) {
+        roamLingerReset();
+        return false;
+    }
+    let pos = player.pos;
+    let dx = pos.x - roamLingerX;
+    let dy = pos.y - roamLingerY;
+    let dz = pos.z - roamLingerZ;
+    if (sqrt(dx * dx + dy * dy + dz * dz) > ROAM_LINGER_RADIUS) {
+        roamLingerReset();
+        return false;
+    }
+    if (world.gameTime - roamLingerSince >= ROAM_LINGER_TICKS) {
+        log.info("Roaming linger (" + why + "): player stayed within " + ROAM_LINGER_RADIUS + " blocks of (" + int(floor(roamLingerX)) + "," + int(floor(roamLingerY)) + "," + int(floor(roamLingerZ)) + ") for " + (world.gameTime - roamLingerSince) + " tick(s) at (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ").");
+        roamLingerReset();
+        return true;
+    }
+    return false;
+}
+
+// Compares the walkable route to the 3D geodesic distance (climbs of more than one block are
+// allowed as long as each step is walkable); a close route should be walked instead of flown.
+function roamRouteInfo(tx, ty, tz) {
+    let ppos = player.pos;
+    let dx = tx + 0.5 - ppos.x;
+    let dz = tz + 0.5 - ppos.z;
+    let dist = sqrt(dx * dx + dz * dz);
+    let radius = int(dist + 12);
+    if (radius < 24) radius = 24;
+    if (radius > 128) radius = 128;
+    let sy = world.surfaceY(tx, tz);
+    let targetY = sy >= 0 ? (sy + 1.0) : ty;
+    let route = world.walkRoute(ppos, [tx, targetY, tz], { maxDetour: 1.6, maxY: 64.0, radius: radius, maxNodes: 50000, geodesic: true });
+    if (params.debug) logDebug("Roam route: target=(" + tx + "," + targetY + "," + tz + "), ok=" + route.ok + ", reason=" + route.reason + ", length=" + route.length + ", geodesic=" + route.geodesic + ", geodesicDetour=" + route.geodesicDetour + ", straight=" + route.straight + ", detour=" + route.detour + ", vertical=" + route.vertical + ", dist=" + dist + ".");
+    return route;
+}
+
+// One continuous Air-Jump leg: no intermediate landing or ground wait. AirJumpPickup keeps one
+// burst/recover flight-kick cycle for the whole leg and raises its cruise height only when it
+// actually collides with terrain higher than the planned path; maxLift is just that collision
+// ceiling (normal flights still cruise at terrain + 2.5, never at the ceiling). A no-progress
+// abort (stuckTicks) or timeout lets the caller switch to ground walking.
+function roamAttemptAir(tx, ty, tz, rng, why) {
+    if (!airJumpRoamEnabled()) return false;
+    let info = world.escapeInfo();
+    if (info.underground || info.cave || info.ceilingBlocked) return false;
+    let sy = world.surfaceY(tx, tz);
+    if (sy < 0) return false;
+    let landY = sy + 1.0;
+    let dx = tx + 0.5 - player.x;
+    let dz = tz + 0.5 - player.z;
+    let dist = sqrt(dx * dx + dz * dz);
+    if (dist <= rng + 0.5 && abs(player.y - landY) <= 1.5) return true;
+    let spd = airJumpSpeedBps();
+    if (spd <= 0.1) spd = 6.0;
+    let timeout = int(dist / spd * 20.0 + 480.0);
+    if (timeout < 220) timeout = 220;
+    if (timeout > 2400) timeout = 2400;
+    log.info("Roam Air-Jump (" + why + "): continuous flight from (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ") to (" + tx + "," + landY + "," + tz + ") (dist=" + dist + ", timeout=" + timeout + ", speed=" + params.speed + ").");
+    let ok = false;
+    try {
+        ok = player.airJumpPickup([tx + 0.5, landY, tz + 0.5], {
+            label: "roam",
+            speed: 0.28,
+            speedBps: airJumpSpeedBps(),
+            alignRange: 0.25,
+            maxLift: 48.0,
+            timeoutTicks: timeout,
+            stuckTicks: 60,
+            noFall: false,
+            landingJump: true,
+            jumpTicks: 1,
+            burstTicks: int(params.airJumpBurstTicks),
+            recoverTicks: int(params.airJumpRecoverTicks)
+        });
+    } catch (e) {
+        log.warn("Roam Air-Jump (" + why + ") failed: " + e);
+        ok = false;
+    }
+    if (!ok) {
+        log.info("Roam Air-Jump (" + why + ") did not complete (stuck/timeout); switching to ground walking if possible.");
+        return false;
+    }
+    let adx = tx + 0.5 - player.x;
+    let adz = tz + 0.5 - player.z;
+    if (sqrt(adx * adx + adz * adz) > max(2.5, rng + 1.0)) {
+        log.info("Roam Air-Jump (" + why + ") landed too far from (" + tx + "," + tz + "); treating as not reached.");
+        return false;
+    }
+    opPause();
+    return true;
+}
+
+// Ground-walk attempt with the normal/high-speed traversal controller, interrupted as soon as
+// the shared linger detector fires so the caller can switch to Air-Jump.
+function roamAttemptWalk(tx, tz, rng, why, opts) {
+    let guard = 0;
+    while (guard < 2000) {
+        guard++;
+        if (roamLingerCheck(why + " (walking)")) return false;
+        let ok = player.moveToXZ(int(tx), int(tz), rng, 0, opts);
+        if (ok) return true;
+        let info = world.escapeInfo();
+        if (inCaveOrUnderground(info)) return false;
+        if (roamLingerCheck(why + " (walking)")) return false;
+        opPause();
+    }
+    return false;
+}
+
+// Smart roaming to (tx,tz): Air-Jump first unless the walking route is close to the 3D
+// geodesic; lingering toggles between Air-Jump and ground walking. Position corrections are a
+// last resort after both modes have been tried.
+function roamSmartTo(tx, ty, tz, rng, why, baseOpts) {
+    let opts = baseOpts;
+    if (opts == null) opts = {};
+    if (opts.stallTicks == null) opts.stallTicks = 40;
+    let p0 = player.pos;
+    let d0x = tx + 0.5 - p0.x;
+    let d0z = tz + 0.5 - p0.z;
+    if (sqrt(d0x * d0x + d0z * d0z) <= rng + 0.1) return true;
+    let startInfo = world.escapeInfo();
+    if (inCaveOrUnderground(startInfo)) return false;
+
+    let airPossible = airJumpRoamEnabled() && !startInfo.underground && !startInfo.cave && !startInfo.ceilingBlocked;
+    let route = roamRouteInfo(tx, ty, tz);
+    let walkClose = route.ok == true;
+    let mode = walkClose ? "walk" : (airPossible ? "air" : "walk");
+    if (walkClose) {
+        log.info("Roam (" + why + "): route close to geodesic (" + route.reason + "); ground walking first.");
+    } else if (airPossible) {
+        log.info("Roam (" + why + "): route not close to geodesic (" + route.reason + "); Air-Jump first.");
+    } else {
+        log.info("Roam (" + why + "): Air-Jump unavailable; ground walking.");
+    }
+
+    roamLingerReset();
+    let switches = 0;
+    let guard = 0;
+    while (guard < 12) {
+        guard++;
+        let ok = false;
+        if (mode == "air") {
+            ok = roamAttemptAir(tx, ty, tz, rng, why);
+            if (ok) {
+                roamWatchClear();
+                return true;
+            }
+            if (airPossible && switches < ROAM_MAX_SWITCHES) {
+                switches++;
+                mode = "walk";
+                log.info("Roam switch " + switches + "/" + ROAM_MAX_SWITCHES + " (" + why + "): Air-Jump did not finish; switching to ground walking (speed=" + params.speed + ").");
+                roamLingerReset();
+                continue;
+            }
+            break;
+        } else {
+            ok = roamAttemptWalk(tx, tz, rng, why, opts);
+            if (ok) {
+                roamWatchClear();
+                return true;
+            }
+            if (airPossible && switches < ROAM_MAX_SWITCHES) {
+                switches++;
+                mode = "air";
+                log.info("Roam switch " + switches + "/" + ROAM_MAX_SWITCHES + " (" + why + "): ground walking lingered/failed; switching to Air-Jump.");
+                roamLingerReset();
+                continue;
+            }
+            break;
+        }
+    }
+
+    // Both modes exhausted: try the existing position corrections, then one last pass.
+    if (roamWatchCorrections < ROAM_MAX_CORRECTIONS) {
+        roamStuckCorrect(why, tx, tz);
+        if (airPossible) {
+            if (roamAttemptAir(tx, ty, tz, rng, why)) {
+                roamWatchClear();
+                return true;
+            }
+        }
+        if (roamAttemptWalk(tx, tz, rng, why, opts)) {
+            roamWatchClear();
+            return true;
+        }
+    }
+    log.warn("Roam (" + why + "): could not reach (" + tx + "," + tz + ") with Air-Jump or ground walking after " + switches + " mode switch(es).");
+    return false;
 }
 
 function hasSolidOverheadForRoam() {
@@ -1279,45 +1608,18 @@ function roamAirFlightTo(tx, tz, why) {
 
 function roamTravelTo(tx, ty, tz, rng, why, stopOpts) {
     if (ty < 0.0) return false;
-    let startInfo = world.escapeInfo();
-    if (inCaveOrUnderground(startInfo)) return false;
-    let ppos = player.pos;
-    let dx = tx + 0.5 - ppos.x;
-    let dz = tz + 0.5 - ppos.z;
-    let dist = sqrt(dx * dx + dz * dz);
-    let radius = int(params.collectRadius) + 2;
-    if (radius < int(dist + 4)) radius = int(dist + 4);
-    if (radius > 48) radius = 48;
-    let route = world.walkRoute(ppos, [tx, ty, tz], { maxDetour: 1.6, maxY: 1.5, radius: radius });
-    let simple = route.ok == true;
-    if (params.debug) {
-        logDebug("Roam route (" + why + "): target=(" + tx + "," + ty + "," + tz + "), simple=" + simple + ", reason=" + route.reason + ", length=" + route.length + ", straight=" + route.straight + ", detour=" + route.detour + ", yDiff=" + route.yDiff + ", dist=" + dist + ".");
+    let info = world.escapeInfo();
+    if (inCaveOrUnderground(info)) return false;
+    let ok = roamSmartTo(tx, ty, tz, rng, why, stopOpts);
+    if (!ok) {
+        let afterInfo = world.escapeInfo();
+        if (inCaveOrUnderground(afterInfo)) return false;
+        return false;
     }
-    if (simple) {
-        if (params.debug) logDebug("Roam route (" + why + "): simple walkable route (detour=" + route.detour + ", yDiff=" + route.yDiff + ", dist=" + dist + "); walking with speed=" + directWalkSpeed() + ".");
-        let walked = false;
-        if (dist <= 10.0) {
-            let aim = [tx + 0.5, ty, tz + 0.5];
-            walked = player.walkTo(aim, { range: 0.8, timeoutTicks: max(80, int(dist * 30)), speed: directWalkSpeed(), jump: true, stallTicks: 24 });
-        }
-        if (!walked) walked = roamMoveXZ(tx, tz, rng, why, stopOpts);
-        if (walked) return true;
-        if (params.debug) logDebug("Roam route (" + why + "): walking did not reach the target; trying Air-Jump flight.");
-    } else if (params.roamWalkFirst) {
-        if (params.debug) logDebug("Roam route (" + why + "): route is not simple (" + route.reason + "); trying Baritone walking first (roamWalkFirst=true, speed=" + params.speed + ").");
-        let walked = roamMoveXZ(tx, tz, rng, why, stopOpts);
-        if (walked) return true;
-        if (params.debug) logDebug("Roam route (" + why + "): Baritone walking did not reach the target; trying pickup-like Air-Jump flight.");
-    } else {
-        if (params.debug) logDebug("Roam route (" + why + "): route is not simple (" + route.reason + "); using pickup-like Air-Jump flight (take off, approach in XZ, descend).");
-    }
-    if (roamAirFlightTo(tx, tz, why)) {
-        let after = world.escapeInfo();
-        if (isUnsafePosition(after)) ensureSafePosition(after);
-        if (inCaveOrUnderground(world.escapeInfo())) return false;
-        return true;
-    }
-    return false;
+    let after = world.escapeInfo();
+    if (isUnsafePosition(after)) ensureSafePosition(after);
+    if (inCaveOrUnderground(world.escapeInfo())) return false;
+    return true;
 }
 
 function approachCluster(cl) {
@@ -1650,7 +1952,7 @@ function clearOtherSand(footX, footZ) {
                 waited = 0;
                 if (res.toolLost == true) {
                     if (shovelAtThreshold(inv.heldItem())) {
-                        log.info("Durability threshold reached (" + inv.heldItem().id + " durability " + inv.heldItem().durability + ", minDurability=" + int(params.minDurability) + "); trying to switch to a spare shovel before continuing.");
+                        log.info("Minimum durability reached (" + inv.heldItem().id + " durability " + inv.heldItem().durability + ", minDurability=" + int(params.minDurability) + "); trying to switch to a spare shovel before continuing.");
                     } else {
                         log.warn("Shovel broke or the main hand was switched during mining; re-selecting a valid shovel and retrying the remaining blocks.");
                     }
@@ -1849,7 +2151,7 @@ function minePhase() {
             }, "foot column");
             if (res.toolLost == true) {
                 if (shovelAtThreshold(inv.heldItem())) {
-                    log.info("Durability threshold reached during foot-column mining (" + inv.heldItem().id + " durability " + inv.heldItem().durability + ", minDurability=" + int(params.minDurability) + "); trying to switch to a spare shovel before continuing.");
+                    log.info("Minimum durability reached during foot-column mining (" + inv.heldItem().id + " durability " + inv.heldItem().durability + ", minDurability=" + int(params.minDurability) + "); trying to switch to a spare shovel before continuing.");
                 } else {
                     log.warn("Shovel broke or the main hand was changed during foot-column mining; re-selecting a valid shovel.");
                 }
@@ -1946,8 +2248,23 @@ function loadDropStates() {
         }
     }
     let n = 0;
-    for (let k in dropStates.keys()) n++;
-    logDebug("Loaded drop give-up state: " + n + " tracked drop entity/entities.");
+    let reset = 0;
+    for (let k in dropStates.keys()) {
+        n++;
+        let st = dropStates[k];
+        // Stale give-up entries from an earlier run may include drops that were never actually
+        // unreachable (for example attempts interrupted by a full inventory). Retry them once
+        // per activation; normal give-up logic will mark truly unreachable drops again.
+        if (st != null && st.ignored == true) {
+            st.ignored = false;
+            st.count = 0;
+            st.tried = [];
+            st.positions = [];
+            reset++;
+        }
+    }
+    if (reset > 0) saveDropStates();
+    logDebug("Loaded drop give-up state: " + n + " tracked drop entity/entities (" + reset + " stale give-up entries reset).");
 }
 
 function saveDropStates() {
@@ -2069,6 +2386,10 @@ function isSandAt(x, y, z) {
 // top-down; without No Fall at most 3 blocks at/below the player's feet are removed per fall.
 // Returns true if the target gets picked during/after digging, false otherwise.
 function digDownForDrop(target, noFall, targetCountBefore, key) {
+    if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+        logDebug("Pickup dig: inventory full; deferring dig/drop " + key + " without creating more drops.");
+        return false;
+    }
     let rounds = 0;
     while (rounds < 12) {
         rounds++;
@@ -2166,7 +2487,7 @@ function digDownForDrop(target, noFall, targetCountBefore, key) {
         let mined = int(res.mined);
         if (res.toolLost == true) {
             if (shovelAtThreshold(inv.heldItem())) {
-                log.info("Durability threshold reached while digging for a drop; trying to switch to a spare shovel before continuing.");
+                log.info("Minimum durability reached while digging for a drop; trying to switch to a spare shovel before continuing.");
             } else {
                 log.warn("Shovel changed or broke while digging for a drop; re-selecting and retrying.");
             }
@@ -2228,6 +2549,10 @@ function digDownForDrop(target, noFall, targetCountBefore, key) {
 // XZ by walking or by mining the sand block next to the player instead of flying again. Returns
 // true when the player is within 0.45 blocks of the target XZ.
 function moveAdjacentByDigging(tx, tz) {
+    if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+        logDebug("Pickup adjacent move: inventory full; deferring.");
+        return false;
+    }
     let guard = 0;
     while (guard < 6) {
         guard++;
@@ -2276,7 +2601,7 @@ function moveAdjacentByDigging(tx, tz) {
         }, "pickup adjacent dig");
         if (res.toolLost == true) {
             if (shovelAtThreshold(inv.heldItem())) {
-                log.info("Durability threshold reached while digging sideways; trying to switch to a spare shovel before continuing.");
+                log.info("Minimum durability reached while digging sideways; trying to switch to a spare shovel before continuing.");
             }
             ensureShovel("after tool lost");
             continue;
@@ -2303,6 +2628,10 @@ function pickupWalkRoute(target) {
 }
 
 function tryWalkDrop(target, key, targetCountBefore, route) {
+    if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+        logDebug("Pickup walk: inventory full; deferring drop " + key + ".");
+        return false;
+    }
     let pos = target.pos;
     let aim = [floor(pos.x) + 0.5, pos.y, floor(pos.z) + 0.5];
     let ppos = player.pos;
@@ -2381,6 +2710,12 @@ function pickupDropAirJump(target, key, beforeCount, targetCountBefore) {
     for (let t in tried) triedSet[t] = true;
     let attempts = priorCount;
     logDebug("Air-Jump pickup: drop " + key + " at (" + dpos0.x + ", " + dpos0.y + ", " + dpos0.z + "); target block (" + bx + "," + by + "," + bz + "); attempts used=" + attempts + "/" + giveUpAttempts + ".");
+    if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+        // A full inventory is a deferral, not a failed pickup attempt: leave the drop's
+        // give-up/tried state untouched so it is retried after depositing.
+        logDebug("Air-Jump pickup: inventory full; deferring drop " + key + " without using an attempt.");
+        return false;
+    }
 
     // compare a walkable route / Baritone-style route with the straight line first. Easy
     // same-level drops with little detour are collected by walking; only blocked/high drops use
@@ -2389,32 +2724,47 @@ function pickupDropAirJump(target, key, beforeCount, targetCountBefore) {
     let walkOk = walkRoute.ok == true;
     if (params.debug) logDebug("Pickup route for " + key + ": ok=" + walkOk + ", reason=" + walkRoute.reason + ", length=" + walkRoute.length + ", straight=" + walkRoute.straight + ", detour=" + walkRoute.detour + ", yDiff=" + walkRoute.yDiff + ".");
     if (walkOk) {
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+            logDebug("Air-Jump pickup: inventory full before walking; deferring drop " + key + " without using an attempt.");
+            return false;
+        }
         if (tryWalkDrop(target, key, targetCountBefore, walkRoute)) {
             logDebug("Pickup done for " + key + " by walking instead of Air-Jump.");
             return true;
         }
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+            logDebug("Air-Jump pickup: inventory filled while walking; deferring drop " + key + " without using an attempt.");
+            return false;
+        }
         logDebug("Pickup walk for " + key + " did not pick the drop; continuing with Air-Jump attempts.");
     }
 
+    let deferred = false;
     for (let ci = 0; ci < cand.length && attempts < giveUpAttempts; ci++) {
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+            deferred = true;
+            logDebug("Air-Jump pickup: inventory full; deferring drop " + key + " without using attempt " + (attempts + 1) + ".");
+            break;
+        }
         let tx = int(cand[ci][0]);
         let tz = int(cand[ci][1]);
         let tkey = targetXyzKey(tx, by, tz);
         if (triedSet[tkey] == true) continue;
-        triedSet[tkey] = true;
-        tried.add(tkey);
-        attempts++;
-        let attemptIndex = attempts - 1;
+        // The attempt is only counted (and its target recorded as tried) after it has actually
+        // failed without being interrupted by a full inventory. A full inventory means "come
+        // back after depositing", not "tried and failed".
+        let attemptNo = attempts + 1;
+        let attemptIndex = attempts;
 
         let posNow = target.pos;
         let noFall = pickupNoFallActive();
-        if (params.debug) logDebug("Pickup attempt " + attempts + "/" + giveUpAttempts + " for " + key + ": target XZ (" + tx + "," + tz + "), dropY=" + posNow.y + ", noFall=" + noFall + ", index=" + attemptIndex + ".");
+        if (params.debug) logDebug("Pickup attempt " + attemptNo + "/" + giveUpAttempts + " for " + key + ": target XZ (" + tx + "," + tz + "), dropY=" + posNow.y + ", noFall=" + noFall + ", index=" + attemptIndex + ".");
         let arrived = false;
         if (attemptIndex > 0) {
             // Retries next to the previous spot may move by walking/digging adjacent sand instead
             // of flying again (the flight/lift part can be omitted for these nearby retries).
             arrived = moveAdjacentByDigging(tx, tz);
-            if (arrived) logDebug("Pickup attempt " + attempts + ": moved to adjacent target XZ (" + tx + "," + tz + ") by digging/walking.");
+            if (arrived) logDebug("Pickup attempt " + attemptNo + ": moved to adjacent target XZ (" + tx + "," + tz + ") by digging/walking.");
         }
         if (!arrived) {
             arrived = player.airJumpPickup([tx + 0.5, posNow.y, tz + 0.5], {
@@ -2433,7 +2783,7 @@ function pickupDropAirJump(target, key, beforeCount, targetCountBefore) {
         }
 
         if (pickupPoll(target, targetCountBefore, 4)) {
-            logDebug("Pickup done for " + key + " on target XZ (" + tx + "," + tz + ") at attempt " + attempts + ".");
+            logDebug("Pickup done for " + key + " on target XZ (" + tx + "," + tz + ") at attempt " + attemptNo + ".");
             return true;
         }
         if (target.removed || int(target.itemCount) < targetCountBefore) return true;
@@ -2447,14 +2797,25 @@ function pickupDropAirJump(target, key, beforeCount, targetCountBefore) {
         if (arrived || nearTarget) {
             pickedByDig = digDownForDrop(target, noFall, targetCountBefore, key);
         } else {
-            logDebug("Pickup attempt " + attempts + ": player is not near target XZ (" + tx + "," + tz + "); skipping dig-down for this attempt.");
+            logDebug("Pickup attempt " + attemptNo + ": player is not near target XZ (" + tx + "," + tz + "); skipping dig-down for this attempt.");
         }
         if (pickedByDig || target.removed || int(target.itemCount) < targetCountBefore) {
-            logDebug("Pickup done for " + key + " after dig-down at target XZ (" + tx + "," + tz + "), attempt " + attempts + ".");
+            logDebug("Pickup done for " + key + " after dig-down at target XZ (" + tx + "," + tz + "), attempt " + attemptNo + ".");
             return true;
         }
 
+        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
+            // The inventory became full during this attempt (possibly from digging). Do not burn
+            // the attempt or mark this target tried: retry it after depositing.
+            deferred = true;
+            logDebug("Inventory filled during pickup attempt for " + key + "; deferring without consuming the attempt.");
+            break;
+        }
+
         // Record this failed attempt (target xyz and drop position).
+        triedSet[tkey] = true;
+        tried.add(tkey);
+        attempts = attemptNo;
         let cur = target.pos;
         positions.add([cur.x, cur.y, cur.z]);
         if (state == null) state = { x: cur.x, y: cur.y, z: cur.z, count: 0, ignored: false, tried: [], positions: [] };
@@ -2468,10 +2829,10 @@ function pickupDropAirJump(target, key, beforeCount, targetCountBefore) {
         dropStates[key] = state;
         saveDropStates();
         logDebug("Failed pickup attempt " + attempts + "/" + giveUpAttempts + " for " + key + " at target XZ (" + tx + "," + tz + "), drop at (" + cur.x + ", " + cur.y + ", " + cur.z + ").");
-        if (inv.isFull() && inv.spaceFor(SAND) == 0) {
-            logDebug("Inventory filled during pickup attempts; leaving drop " + key + " for later.");
-            return false;
-        }
+    }
+
+    if (deferred && attempts < giveUpAttempts) {
+        return false;
     }
 
     // Exhausted all target positions (or none left): give up until the drop moves to an untried xyz.
@@ -2742,30 +3103,15 @@ function roamReturnTo(tx, ty, tz, rng, why) {
         opPause();
     }
     let curInfo = world.escapeInfo();
-    let surfaceOk = targetOnSurface(tx, ty, tz);
-    let airTry = airJumpRoamEnabled() && surfaceOk && !curInfo.underground && !curInfo.cave && !curInfo.ceilingBlocked
-        && (params.speed > 0.0 || shouldAirJumpTo(tx, tz));
-    let ok = false;
-    if (airTry) {
-        let dx = tx + 0.5 - player.x;
-        let dz = tz + 0.5 - player.z;
-        let dist = sqrt(dx * dx + dz * dz);
-        log.info("Return (" + why + "): prioritizing speed + Air Jump to (" + tx + ", " + ty + ", " + tz + "); dist=" + dist + ", speed=" + params.speed + ".");
-        if (airJumpRoamToTarget(tx, tz, rng, why)) {
-            waitOnGround(20);
-            let afterAir = world.escapeInfo();
-            if (isUnsafePosition(afterAir)) ensureSafePosition(afterAir);
-            ok = true;
-            log.info("Return (" + why + "): Air Jump reached (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ").");
-        } else {
-            log.info("Return (" + why + "): Air Jump did not complete; falling back to Baritone with speed.");
-        }
-    }
-    let opts = roamingOpts({ stallTicks: 40 });
-    if (!ok) ok = roamMoveXZ(tx, tz, rng, why, opts);
+    if (inCaveOrUnderground(curInfo)) return false;
+    let ok = roamSmartTo(tx, ty, tz, rng, why, roamingOpts({ stallTicks: 40 }));
     if (!ok) {
-        if (inCaveOrUnderground(world.escapeInfo())) ensureSafePosition(world.escapeInfo());
-        ok = roamMoveXZ(tx, tz, rng + 1, why, opts);
+        let after = world.escapeInfo();
+        if (inCaveOrUnderground(after)) {
+            ensureSafePosition(after);
+            if (inCaveOrUnderground(world.escapeInfo())) return false;
+        }
+        ok = roamSmartTo(tx, ty, tz, rng + 1, why + " retry", roamingOpts({ stallTicks: 40 }));
     }
     if (ok) {
         ensureSafePosition();
@@ -2815,19 +3161,20 @@ function ensureNearContainer(pos) {
     if (inCaveOrUnderground(world.escapeInfo())) return false;
 
     let opts = roamingOpts({ stallTicks: 40 });
+    let sy = world.surfaceY(pos.x, pos.z);
+    let ty = sy >= 0 ? (sy + 1.0) : pos.y;
     if (params.debug) logDebug("Deposit: moving within reach of container at (" + pos.x + "," + pos.y + "," + pos.z + ").");
-    // Normal roaming to the container: no timeout; long-stuck corrections/stuck error via wrapper.
-    if (roamMoveXZ(pos.x, pos.z, 2, "container approach", opts)) {
+    if (roamSmartTo(pos.x, ty, pos.z, 2, "container approach", opts)) {
         opPause();
         if (player.inReach(center)) return true;
     }
     opPause();
-    if (roamMoveXZ(pos.x, pos.z, 1, "container approach", opts)) {
+    if (roamSmartTo(pos.x, ty, pos.z, 1, "container approach", opts)) {
         opPause();
         if (player.inReach(center)) return true;
     }
     opPause();
-    // Local 3D fallback (for vertical alignment at the container): no timeout, short stall return.
+    // Local 3D fallback (for vertical alignment at the container).
     if (player.moveTo(center, 2, 0, opts)) {
         opPause();
         if (player.inReach(center)) return true;
@@ -2840,8 +3187,11 @@ function depositOrFinish() {
     let sandNow = inv.count(SAND);
     if (sandNow <= 0) fail("Inventory is full and contains no sand; cannot collect more drops.");
 
-    let dp = params.depositPos;
-    log.info("Inventory full (" + sandNow + " sand); moving to deposit point (" + dp.x + ", " + dp.y + ", " + dp.z + ").");
+    let dp = nearestStoragePoint(player.pos);
+    if (dp == null) {
+        fail("Inventory is full (" + sandNow + " sand) but no storage points are configured; add at least one point to depositPoints (storage points list).");
+    }
+    log.info("Inventory full (" + sandNow + " sand); moving to nearest storage point " + storagePointText(dp) + " (of " + params.depositPoints.length + ": " + storagePointsSummary() + ").");
     // same roaming approach as search, with speed + Air-Jump prioritized when both are
     // enabled (see roamReturnTo); normal roaming has no timeout, only long-stuck after corrections
     // raises an error.
@@ -2854,6 +3204,7 @@ function depositOrFinish() {
     let candidates = [];
     let skipped = [];
     for (let b in containers) {
+        if (!withinStorageRadius(b.pos, dp, radius)) continue;
         if (selectedContainer(b.id)) candidates.add(b);
         else skipped.add(b.id + " at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ")");
     }
@@ -2883,7 +3234,7 @@ function depositOrFinish() {
         log.warn("Deposit: " + skipped.length + " container(s) are not selected in containerBlocks and will NOT be filled: " + joinList(skipped, 6) + ". Add their block type to containerBlocks if they should be filled.");
     }
     if (candidates.length == 0) {
-        fail("Inventory is full (" + inv.count(SAND) + " sand) but no selected containers were found within depositRadius=" + radius + " of (" + dp.x + "," + dp.y + "," + dp.z + "). Refusing to stop as if containers were full; check depositPos / depositRadius / containerBlocks.");
+        fail("Inventory is full (" + inv.count(SAND) + " sand) but no selected containers were found within depositRadius=" + radius + " of (" + dp.x + "," + dp.y + "," + dp.z + "). Refusing to stop as if containers were full; check depositPoints / depositRadius / containerBlocks.");
     }
 
     let opened = 0;
@@ -3099,17 +3450,21 @@ function handleDepositInterruption() {
         }
 
         let dropsNow = dropsAtTrigger > 0 ? unpickedSandDrops(triggerPos) : 0;
-        if (dropsAtTrigger > 0 && dropsNow > 0) {
+        // The trigger-time count is the memory: chunks around the trigger position may unload
+        // while walking to a distant storage point, so re-querying after the deposit can return 0
+        // even though eligible drops were left behind. Always return when drops were pending.
+        if (dropsAtTrigger > 0) {
             let backX = int(floor(triggerX));
             let backY = triggerY;
             let backZ = int(floor(triggerZ));
             let bdx = backX + 0.5 - player.x;
             let bdz = backZ + 0.5 - player.z;
             let backDist = sqrt(bdx * bdx + bdz * bdz);
-            log.info("Deposit: " + dropsNow + " unpicked sand drop(s) remain at the interrupt position; returning to (" + backX + "," + int(floor(triggerY)) + "," + backZ + ") to continue pickup (dist=" + backDist + ").");
+            log.info("Deposit: " + dropsAtTrigger + " unpicked sand drop(s) were left at the interrupt position (still visible now: " + dropsNow + "); returning to (" + backX + "," + int(floor(triggerY)) + "," + backZ + ") to continue pickup (dist=" + backDist + ").");
             if (backDist > 2.0) {
                 let backOk = roamReturnTo(backX, backY, backZ, 2, "pickup return");
-                if (!backOk) log.warn("Deposit: could not return to the interrupt position; continuing pickup from the deposit area.");
+                if (!backOk) backOk = roamReturnTo(backX, backY, backZ, 3, "pickup return retry");
+                if (!backOk) log.warn("Deposit: could not return to the interrupt position after two attempts; trying pickup from the deposit area.");
             }
             collectDrops();
             stagePause();
@@ -3120,10 +3475,1722 @@ function handleDepositInterruption() {
             return false;
         }
 
-        log.info("Deposit: no unpicked sand drops remain at the interrupt position; starting a new search without returning.");
+        log.info("Deposit: no unpicked sand drops were pending at the interrupt position; starting a new search without returning.");
         return false;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Night shelter: inventory / bed / storage helpers
+// ---------------------------------------------------------------------------
+
+function nightAbort(reason, chatIt) {
+    if (nightAbortReason == "") {
+        nightAbortReason = reason;
+        nightAbortChat = chatIt;
+        log.warn("Night shelter: abandoning this night's flow: " + reason);
+    }
+}
+
+function nightMaterialsPotential() {
+    return inv.count(SANDSTONE) + int(floor(inv.count(SAND) / NIGHT_SAND_PER_SANDSTONE));
+}
+
+function nightMaterialsEnough() {
+    return nightMaterialsPotential() >= NIGHT_SANDSTONE;
+}
+
+function nightCheckFullAbort(stage) {
+    if (inv.isFull() && !nightMaterialsEnough()) {
+        nightAbort("inventory became full before enough sand/sandstone was acquired (" + stage + ")", true);
+        return true;
+    }
+    return false;
+}
+
+function rawSlotsWithId(id) {
+    let out = [];
+    for (let it in inv.slots(false)) {
+        if (it.slot >= 0 && it.slot <= 35 && it.id == id) out.add(it);
+    }
+    return out;
+}
+
+function findBedInInventory() {
+    // One inventory read, then match any bed color in-script (avoiding one client call per color).
+    for (let it in inv.slots(false)) {
+        if (it.slot >= 0 && it.slot <= 35 && BEDS.contains(it.id)) return it;
+    }
+    return null;
+}
+
+function ensureBedInHand() {
+    let held = inv.heldItem();
+    if (held != null && BEDS.contains(held.id)) return true;
+    if (params.debug) logDebug("Night shelter: ensureBedInHand start (held=" + (held == null ? "empty" : held.id) + ").");
+    let bed = findBedInInventory();
+    if (bed == null) return false;
+    if (params.debug) logDebug("Night shelter: ensureBedInHand found bed at slot " + int(bed.slot) + ".");
+    if (bed.slot < 9) {
+        inv.select(int(bed.slot));
+    } else {
+        inv.moveToHotbar(int(bed.slot));
+    }
+    sleep(2);
+    held = inv.heldItem();
+    if (params.debug) logDebug("Night shelter: ensureBedInHand done (held=" + (held == null ? "empty" : held.id) + ").");
+    return held != null && BEDS.contains(held.id);
+}
+
+function isToolItemId(id) {
+    if (id == null) return false;
+    for (let suffix in TOOL_SUFFIXES) {
+        if (id.endsWith(suffix)) return true;
+    }
+    return false;
+}
+
+// Switches to a non-tool item (empty hand counts) to save tool durability, e.g. when breaking the
+// bed at dawn. Prefers a hotbar item, then moves one from the main inventory, then an empty
+// hotbar slot, then any non-pickaxe item as a last resort.
+function selectNonTool(reason) {
+    let held = inv.heldItem();
+    if (held == null || !isToolItemId(held.id)) return true;
+    for (let it in inv.slots(false)) {
+        if (it.slot <= 8 && !isToolItemId(it.id)) {
+            inv.select(int(it.slot));
+            sleep(1);
+            let now = inv.heldItem();
+            if (now != null && !isToolItemId(now.id)) return true;
+        }
+    }
+    for (let it in inv.slots(false)) {
+        if (it.slot >= 9 && it.slot <= 35 && !isToolItemId(it.id)) {
+            inv.moveToHotbar(int(it.slot));
+            sleep(1);
+            let now = inv.heldItem();
+            if (now != null && !isToolItemId(now.id)) return true;
+        }
+    }
+    for (let slot = 0; slot <= 8; slot++) {
+        if (inv.get(slot) == null) {
+            inv.select(slot);
+            sleep(1);
+            if (inv.heldItem() == null) return true;
+        }
+    }
+    for (let it in inv.slots(false)) {
+        if (it.slot <= 35 && it.id != null && !it.id.endsWith("_pickaxe")) {
+            if (it.slot < 9) inv.select(int(it.slot)); else inv.moveToHotbar(int(it.slot));
+            sleep(1);
+            return true;
+        }
+    }
+    log.warn("Night shelter: no non-tool item or empty hotbar slot available for " + reason + "; keeping the current item.");
+    return false;
+}
+
+function pickaxeScore(item) {
+    let tier = 0;
+    if (item.id == "minecraft:netherite_pickaxe") tier = 6000;
+    else if (item.id == "minecraft:diamond_pickaxe") tier = 5000;
+    else if (item.id == "minecraft:iron_pickaxe") tier = 3000;
+    else if (item.id == "minecraft:stone_pickaxe") tier = 2000;
+    else if (item.id == "minecraft:golden_pickaxe") tier = 1500;
+    else if (item.id == "minecraft:wooden_pickaxe") tier = 1000;
+    return item.durability + tier;
+}
+
+// Finds and selects a pickaxe with at least minDur remaining durability, using the same priority
+// as tools in general: main hand -> hotbar (switch selected slot) -> main inventory (move+select).
+function selectNightPickaxe(minDur) {
+    let held = inv.heldItem();
+    if (held != null && PICKAXES.contains(held.id) && held.durability >= minDur) return held;
+
+    let best = null;
+    let bestScore = -1.0;
+    for (let it in inv.slots(false)) {
+        if (it.slot < 0 || it.slot > 8) continue;
+        if (!PICKAXES.contains(it.id) || it.durability < minDur) continue;
+        let score = pickaxeScore(it);
+        if (score > bestScore) { bestScore = score; best = it; }
+    }
+    if (best != null) {
+        inv.select(int(best.slot));
+        sleep(2);
+        let now = inv.heldItem();
+        if (now != null && PICKAXES.contains(now.id) && now.durability >= minDur) return now;
+    }
+
+    best = null;
+    bestScore = -1.0;
+    for (let it in inv.slots(false)) {
+        if (it.slot < 9 || it.slot > 35) continue;
+        if (!PICKAXES.contains(it.id) || it.durability < minDur) continue;
+        let score = pickaxeScore(it);
+        if (score > bestScore) { bestScore = score; best = it; }
+    }
+    if (best != null) {
+        inv.moveToHotbar(int(best.slot));
+        sleep(2);
+        let now = inv.heldItem();
+        if (now != null && PICKAXES.contains(now.id) && now.durability >= minDur) return now;
+    }
+    return null;
+}
+
+// All unvisited storage points, nearest first.
+function nextUnvisitedStorage(visited) {
+    let items = sortedStoragePoints(player.pos);
+    for (let p in items) {
+        let key = storagePointText(p);
+        if (visited[key] != true) return p;
+    }
+    return null;
+}
+
+function storageXZDistance(from, p) {
+    let dx = from.x - p.x;
+    let dz = from.z - p.z;
+    return sqrt(dx * dx + dz * dz);
+}
+
+// Containers around a storage point are those within depositRadius in 3D distance; the host's
+// containersNear scan uses a cube, so filter the corners here to match the configured radius and
+// the "outside depositRadius" warnings.
+function withinStorageRadius(pos, sp, radius) {
+    let dx = pos.x - sp.x;
+    let dy = pos.y - sp.y;
+    let dz = pos.z - sp.z;
+    return dx * dx + dy * dy + dz * dz <= radius * radius + 0.0001;
+}
+
+// Nearest exposed surface sand cluster for the night comparison. Returns the interest point and
+// its horizontal distance, or null when no surface sand is in scan range.
+function findNightInterest() {
+    let pb = player.blockPos;
+    let R = int(params.scanRadius);
+    let cols = world.surfaceSand([pb.x - R, 0, pb.z - R], [pb.x + R, 319, pb.z + R]);
+    ignoredClusters = {};
+    let cl = chooseCluster(cols, pb.x, pb.z);
+    if (cl == null) return null;
+    return { cluster: cl, x: cl.nearest.x, y: cl.nearest.topY, z: cl.nearest.z, nearestD: cl.nearestD };
+}
+
+// ---------------------------------------------------------------------------
+// Night shelter: crafting and inventory room
+// ---------------------------------------------------------------------------
+
+let nightAbortReason = "";
+let nightAbortChat = false;
+let nightAcquireActive = false;
+let nightPlacedSandstone = [];
+let nightBedPos = null;
+let nightBedFoot = null;
+let nightBedHead = null;
+
+function inventorySignature() {
+    let sig = [];
+    for (let i = 0; i <= 35; i++) {
+        let it = inv.get(i);
+        if (it == null) sig.add(i + ":empty");
+        else sig.add(i + ":" + it.id + ":" + it.count);
+    }
+    return sig;
+}
+
+function newlyPickedSlots(beforeSig) {
+    let out = [];
+    for (let i = 0; i <= 35; i++) {
+        let it = inv.get(i);
+        if (it == null) continue;
+        let cur = i + ":" + it.id + ":" + it.count;
+        if (beforeSig[i] == cur) continue;
+        if (beforeSig[i] == i + ":empty") out.add(i);
+    }
+    return out;
+}
+
+function nightRoomForSandstone() {
+    return inv.freeSlots() > 0 || inv.spaceFor(SANDSTONE) > 0;
+}
+
+// Frees room for a crafted sandstone result: merge sand stacks outside the 2x2 grid; if still no
+// room, drop the least-count sand stack. If ground drops are immediately picked up again, drop
+// the newly picked stacks too; if that keeps happening, move away from the drops and retry.
+function nightFreeSlotForCraft() {
+    if (nightRoomForSandstone()) return true;
+    log.info("Night crafting: no room for the crafted sandstone; merging sand stacks.");
+    inv.compact(SAND);
+    if (nightRoomForSandstone()) return true;
+
+    let attempts = 0;
+    while (attempts < 4 && !nightRoomForSandstone()) {
+        attempts++;
+        let sig = inventorySignature();
+        let dropped = inv.dropLeast(SAND);
+        if (dropped == null) {
+            log.warn("Night crafting: no sand stack left to drop to free a slot.");
+            break;
+        }
+        log.info("Night crafting: dropped the least sand stack (" + dropped.count + " sand) to free a slot (attempt " + attempts + ").");
+        sleep(4);
+        if (nightRoomForSandstone()) return true;
+        // A new stack was picked up immediately (ground items nearby): drop those stacks too.
+        let picked = newlyPickedSlots(sig);
+        let droppedPicked = 0;
+        for (let slot in picked) {
+            let it = inv.get(int(slot));
+            if (it == null) continue;
+            if (it.id == SANDSTONE || BEDS.contains(it.id)) continue;
+            inv.dropSlot(int(slot), true);
+            droppedPicked++;
+        }
+        if (droppedPicked > 0) {
+            log.info("Night crafting: dropped " + droppedPicked + " stack(s) that were immediately picked up from the ground; retrying.");
+            sleep(4);
+        }
+        if (nightRoomForSandstone()) return true;
+        if (droppedPicked == 0) break;
+    }
+    if (nightRoomForSandstone()) return true;
+
+    // Still picking up items: move away from the ground drops and retry once.
+    log.info("Night crafting: still picking up ground items; moving away from the drop area and retrying.");
+    let pb = player.blockPos;
+    let moved = false;
+    for (let d in DIRS8) {
+        let nx = pb.x + d[0] * 6;
+        let nz = pb.z + d[1] * 6;
+        let sy = world.surfaceY(nx, nz);
+        if (sy < 0) continue;
+        if (roamSmartTo(nx, sy + 1.0, nz, 1, "night crafting move away", roamingOpts({ stallTicks: 30 }))) {
+            moved = true;
+            break;
+        }
+    }
+    if (moved) {
+        inv.compact(SAND);
+        if (nightRoomForSandstone()) return true;
+        let dropped = inv.dropLeast(SAND);
+        if (dropped != null) {
+            log.info("Night crafting: dropped the least sand stack (" + dropped.count + " sand) after moving away.");
+            sleep(4);
+        }
+    }
+    return nightRoomForSandstone();
+}
+
+// Room in the player inventory for a number of extra sandstone items: free slots count as 64
+// each, existing sandstone stacks contribute their remaining space.
+function nightRoomForSandstoneCount(count) {
+    let space = 0;
+    for (let i = 0; i <= 35; i++) {
+        let it = inv.get(i);
+        if (it == null) space += 64;
+        else if (it.id == SANDSTONE) space += 64 - it.count;
+    }
+    return space >= count;
+}
+
+// Crafts all missing sandstone in one batch (craft.make). Batch crafting uses one click pattern
+// per craft and polls every tick; retries recover from interruption (e.g. the player opening the
+// inventory with E, or a transient screen change). If the inventory has no room, it is merged /
+// the least sand stack is dropped and the batch is retried. Returns true once 27 are available.
+function nightCraftMissingSandstone() {
+    if (inv.count(SANDSTONE) >= NIGHT_SANDSTONE) return true;
+    try { if (container.isOpen()) container.close(); } catch (e) {}
+    try { if (craft.grid().length > 0) craft.clearGrid(); } catch (e2) {}
+
+    let rounds = 0;
+    let lastError = "";
+    while (inv.count(SANDSTONE) < NIGHT_SANDSTONE && rounds < 8) {
+        rounds++;
+        let missing = NIGHT_SANDSTONE - inv.count(SANDSTONE);
+        let needSand = missing * NIGHT_SAND_PER_SANDSTONE;
+        if (inv.count(SAND) < needSand) {
+            log.warn("Night crafting: need " + needSand + " sand for " + missing + " sandstone, but only " + inv.count(SAND) + " sand are in the inventory.");
+            return false;
+        }
+
+        if (!nightRoomForSandstoneCount(missing)) {
+            log.info("Night crafting: not enough room for " + missing + " sandstone; merging/dropping sand first.");
+            if (!nightFreeSlotForCraft()) {
+                log.warn("Night crafting: could not free enough room for the crafted sandstone.");
+                return false;
+            }
+        }
+
+        let made = 0;
+        try {
+            made = int(craft.make(SANDSTONE, missing));
+        } catch (e) {
+            lastError = String(e);
+            log.warn("Night crafting: batch attempt " + rounds + " failed: " + e + "; recovering and retrying.");
+            try { if (craft.grid().length > 0) craft.clearGrid(); } catch (e3) {}
+            sleep(2);
+            continue;
+        }
+
+        if (made > 0) {
+            log.info("Night crafting: crafted " + made + " sandstone in one batch (have " + inv.count(SANDSTONE) + "/" + NIGHT_SANDSTONE + ").");
+        }
+        if (inv.count(SANDSTONE) >= NIGHT_SANDSTONE) break;
+
+        // Partial/no progress: free room if the inventory filled up, then retry.
+        if (!nightRoomForSandstoneCount(NIGHT_SANDSTONE - inv.count(SANDSTONE))) {
+            if (!nightFreeSlotForCraft()) sleep(2);
+        } else {
+            sleep(2);
+        }
+    }
+
+    try { if (craft.grid().length > 0) craft.clearGrid(); } catch (e7) {}
+    if (inv.count(SANDSTONE) < NIGHT_SANDSTONE && lastError != "") log.warn("Night crafting: last batch error: " + lastError);
+    return inv.count(SANDSTONE) >= NIGHT_SANDSTONE;
+}
+
+// ---------------------------------------------------------------------------
+// Night shelter: storage visits, acquisition, site, bed and shelter
+// ---------------------------------------------------------------------------
+
+function leastSandStackRaw() {
+    let best = null;
+    let bestCount = 999999;
+    for (let it in inv.slots(false)) {
+        if (it.slot < 0 || it.slot > 35) continue;
+        if (it.id != SAND) continue;
+        if (it.count < bestCount) { bestCount = it.count; best = it; }
+    }
+    return best;
+}
+
+function containerBedSlot(c) {
+    try {
+        for (let it in c.slots()) {
+            if (BEDS.contains(it.id)) return int(it.slot);
+        }
+    } catch (e) {}
+    return -1;
+}
+
+// Visits one storage point: optionally takes a bed (merging/dropping sand if the inventory is
+// full) and takes missing sandstone first, then the sand needed to craft the rest. Returns true
+// when a bed is in the inventory and enough material potential is present.
+function nightVisitStorage(sp, wantBed) {
+    let sy = world.surfaceY(sp.x, sp.z);
+    let ty = sy >= 0 ? (sy + 1.0) : sp.y;
+    log.info("Night storage: going to " + storagePointText(sp) + " (want bed=" + wantBed + ", sandstone=" + inv.count(SANDSTONE) + ", sand=" + inv.count(SAND) + ").");
+    if (!roamReturnTo(sp.x, ty, sp.z, 2, "night storage")) {
+        log.warn("Night storage: could not reach storage point " + storagePointText(sp) + ".");
+        return false;
+    }
+    let radius = int(params.depositRadius);
+    let containers = world.containersNear([sp.x, sp.y, sp.z], radius);
+    let candidates = [];
+    for (let b in containers) if (selectedContainer(b.id) && withinStorageRadius(b.pos, sp, radius)) candidates.add(b);
+    if (candidates.length == 0) {
+        log.warn("Night storage: no selected containers within depositRadius=" + radius + " of " + storagePointText(sp) + ".");
+        return false;
+    }
+
+    let needBed = wantBed && findBedInInventory() == null;
+    for (let b in candidates) {
+        if (nightAbortReason != "") return false;
+        let near = false;
+        try { near = ensureNearContainer(b.pos); } catch (e) { near = false; }
+        if (!near) continue;
+        let c = null;
+        try { c = container.open(b.pos, { timeoutTicks: 80 }); } catch (e2) { c = null; }
+        if (c == null) continue;
+
+        if (needBed && findBedInInventory() == null) {
+            let bedSlot = containerBedSlot(c);
+            if (bedSlot >= 0) {
+                let movedBed = false;
+                if (inv.freeSlots() > 0) {
+                    let raw = firstEmptyRawSlot();
+                    if (raw >= 0) {
+                        try { movedBed = c.swap(bedSlot, raw); } catch (e3) { movedBed = false; }
+                    }
+                    if (movedBed) log.info("Night storage: took a bed from container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ").");
+                }
+                if (!movedBed) {
+                    // Full inventory: first try merging sand stacks, then swap the least sand stack.
+                    try { c.close(); } catch (e4) {}
+                    inv.compact(SAND);
+                    let raw = firstEmptyRawSlot();
+                    if (raw >= 0) {
+                        try {
+                            c = container.open(b.pos, { timeoutTicks: 80 });
+                            if (c != null) {
+                                bedSlot = containerBedSlot(c);
+                                if (bedSlot >= 0) movedBed = c.swap(bedSlot, raw);
+                            }
+                        } catch (e5) { movedBed = false; }
+                        if (movedBed) log.info("Night storage: merged sand and took a bed from container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ").");
+                    } else {
+                        let least = leastSandStackRaw();
+                        if (least != null) {
+                            try {
+                                c = container.open(b.pos, { timeoutTicks: 80 });
+                                if (c != null) {
+                                    bedSlot = containerBedSlot(c);
+                                    if (bedSlot >= 0) movedBed = c.swap(bedSlot, int(least.slot));
+                                }
+                            } catch (e6) { movedBed = false; }
+                            if (movedBed) log.info("Night storage: inventory full; swapped least sand stack (" + least.count + " sand) with the bed from container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ").");
+                        }
+                    }
+                }
+                if (!movedBed) {
+                    log.warn("Night storage: found a bed at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ") but could not move it into the inventory.");
+                    try { if (c != null) c.close(); } catch (e7) {}
+                    continue;
+                }
+                needBed = false;
+            }
+        }
+        // Re-open the container if the bed handling above closed it.
+        if (c == null || !container.isOpen()) {
+            try { c = container.open(b.pos, { timeoutTicks: 80 }); } catch (e8) { c = null; }
+        }
+        if (c == null) continue;
+
+        let needSS = max(0, NIGHT_SANDSTONE - inv.count(SANDSTONE));
+        if (needSS > 0) {
+            let got = 0;
+            try { got = int(c.take(SANDSTONE, needSS)); } catch (e9) { got = 0; }
+            if (got > 0) log.info("Night storage: took " + got + " sandstone (needed " + needSS + ") from container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ").");
+        }
+        let needSand = max(0, (NIGHT_SANDSTONE - inv.count(SANDSTONE)) * NIGHT_SAND_PER_SANDSTONE - inv.count(SAND));
+        if (needSand > 0) {
+            let got2 = 0;
+            try { got2 = int(c.take(SAND, needSand)); } catch (e10) { got2 = 0; }
+            if (got2 > 0) log.info("Night storage: took " + got2 + " sand (needed " + needSand + ") from container at (" + b.pos.x + "," + b.pos.y + "," + b.pos.z + ").");
+        }
+        try { c.close(); } catch (e11) {}
+        if (nightCheckFullAbort("storage " + storagePointText(sp))) return false;
+        if (findBedInInventory() != null && nightMaterialsEnough()) return true;
+    }
+    return findBedInInventory() != null && nightMaterialsEnough();
+}
+
+// One search/mine/collect round at the nearest sand interest. Reuses the normal mining and
+// collection phases; aborts the whole night flow if the inventory fills before enough material.
+function nightMineAtInterest(interest) {
+    if (nightCheckFullAbort("before mining interest")) return false;
+    log.info("Night acquire: approaching nearest sand interest near (" + interest.x + "," + interest.y + "," + interest.z + ") for mining round.");
+    let ok = false;
+    try { ok = approachCluster(interest.cluster); } catch (e) { ok = false; }
+    if (!ok) {
+        log.warn("Night acquire: could not approach the sand interest; will retry another round if possible.");
+        return false;
+    }
+    if (nightCheckFullAbort("after approaching interest")) return false;
+    try { minePhase(); } catch (e2) { log.warn("Night acquire: mining round ended with: " + e2); }
+    if (nightCheckFullAbort("after mining")) return false;
+    if (nightMaterialsEnough()) return true;
+    try { collectDrops(); } catch (e3) { log.warn("Night acquire: drop collection ended with: " + e3); }
+    if (nightCheckFullAbort("after collecting drops")) return false;
+    return nightMaterialsEnough();
+}
+
+// Decide between storage points and the nearest sand interest; repeat until a bed is in the
+// inventory and enough material potential (27 sandstone equivalent) is present. If there was no
+// bed at trigger time, only storage points are inspected (no search/mine stage).
+function nightAcquireAll() {
+    let allowSearch = findBedInInventory() != null;
+    let visited = {};
+    let rounds = 0;
+    let guard = 0;
+    if (!allowSearch) log.info("Night acquire: no bed in the inventory at trigger; only storage points will be checked for a bed and materials (no search/mine stage).");
+    while (guard < 20) {
+        guard++;
+        if (nightAbortReason != "") return false;
+        let bedNow = findBedInInventory() != null;
+        if (bedNow && nightMaterialsEnough()) return true;
+
+        let sp = nextUnvisitedStorage(visited);
+        let interest = null;
+        if (allowSearch) interest = findNightInterest();
+        let goStorage = false;
+        if (sp != null) {
+            if (!allowSearch || interest == null) goStorage = true;
+            else {
+                let sd = storageXZDistance(player.pos, sp);
+                if (sd <= interest.nearestD + 0.01) goStorage = true;
+            }
+        }
+        if (goStorage) {
+            visited[storagePointText(sp)] = true;
+            if (params.debug) logDebug("Night acquire: nearest storage " + storagePointText(sp) + " (xz=" + storageXZDistance(player.pos, sp) + ") vs interest " + (interest == null ? "none" : interest.nearestD) + "; visiting storage.");
+            nightVisitStorage(sp, !bedNow);
+            if (nightAbortReason != "") return false;
+            continue;
+        }
+        if (!allowSearch) {
+            if (bedNow) nightAbort("storage points did not contain enough sandstone/sand, and the search/mine stage is skipped because there was no bed in the inventory at trigger", false);
+            else nightAbort("no bed found in the inventory or at any storage point", false);
+            return false;
+        }
+        if (rounds >= 4) {
+            nightAbort("still not enough sand/sandstone after " + rounds + " mining/collection round(s)", false);
+            return false;
+        }
+        if (interest == null) {
+            if (sp == null) nightAbort("no sand interest or storage point available for night materials", false);
+            continue;
+        }
+        rounds++;
+        log.info("Night acquire: mining round " + rounds + " at interest (" + interest.x + "," + interest.y + "," + interest.z + "), distance=" + interest.nearestD + ".");
+        nightMineAtInterest(interest);
+        if (nightAbortReason != "") return false;
+    }
+    if (findBedInInventory() != null && nightMaterialsEnough()) return true;
+    nightAbort("night material acquisition did not converge", false);
+    return false;
+}
+
+function isReplaceableAt(x, y, z) {
+    let b = world.block([x, y, z]);
+    if (b == null) return false;
+    return b.air || b.replaceable || b.fluid != null;
+}
+
+function isSolidAt(x, y, z) {
+    let b = world.block([x, y, z]);
+    return b != null && b.solid;
+}
+
+function nightMapBedSiteOk(map, pbx, pbz, fx, bedY, fz, hx, hz) {
+    if (fx == hx && fz == hz) return false;
+    if (abs(hx - fx) + abs(hz - fz) != 1) return false;
+    if ((pbx == fx && pbz == fz) || (pbx == hx && pbz == hz)) return false;
+    let sf = map[fx + "," + (bedY - 1) + "," + fz];
+    let sh = map[hx + "," + (bedY - 1) + "," + hz];
+    if (sf == null || sh == null || !sf.solid || sf.fluid != null) return false;
+    if (!sh.solid || sh.fluid != null) return false;
+    // Both bed cells and the space above them (player body + roof layer) must be clear of
+    // non-replaceable blocks. Neighbors are deliberately not checked: gaps around the bed are fine,
+    // and the shell can be supported by the bed itself.
+    for (let yy = bedY; yy <= bedY + 4; yy++) {
+        let bf = map[fx + "," + yy + "," + fz];
+        let bh = map[hx + "," + yy + "," + hz];
+        if (bf != null && !bf.air && !bf.replaceable) return false;
+        if (bh != null && !bh.air && !bh.replaceable) return false;
+    }
+    return true;
+}
+
+// Stand positions for a site, computed purely from the already-scanned occupancy map (no extra
+// client calls). Only solid ground near the bed level, two clear cells above it and placement
+// reach are required; the surrounding terrain may contain gaps.
+function nightMapStandCandidates(map, site, firstOnly) {
+    let fx = int(site.foot[0]);
+    let fy = int(site.foot[1]);
+    let fz = int(site.foot[2]);
+    let hx = int(site.head[0]);
+    let hz = int(site.head[2]);
+    let sy = fy - 1;
+    let hdx = hx - fx;
+    let hdz = hz - fz;
+    let dirs = [
+        [-hdx, -hdz], [-hdz, hdx], [hdz, -hdx], [hdx, hdz],
+        [1, 1], [1, -1], [-1, 1], [-1, -1]
+    ];
+    let dists = [3, 2, 4];
+    let out = [];
+    for (let di = 0; di < dists.length; di++) {
+        let dist = dists[di];
+        for (let d in dirs) {
+            let sx = fx + int(d[0]) * dist;
+            let sz = fz + int(d[1]) * dist;
+            if ((sx == fx && sz == fz) || (sx == hx && sz == hz)) continue;
+            for (let gsy = sy - 1; gsy <= sy + 1; gsy++) {
+                let g = map[sx + "," + gsy + "," + sz];
+                if (g == null || !g.solid || g.fluid != null) continue;
+                let b0 = map[sx + "," + (gsy + 1) + "," + sz];
+                let b1 = map[sx + "," + (gsy + 2) + "," + sz];
+                if (b0 != null && !b0.air && !b0.replaceable) continue;
+                if (b1 != null && !b1.air && !b1.replaceable) continue;
+                let ex = sx + 0.5;
+                let ey = gsy + 1.0 + 1.62;
+                let ez = sz + 0.5;
+                let dx = (fx + 0.5) - ex;
+                let dy = (fy + 0.5) - ey;
+                let dz = (fz + 0.5) - ez;
+                if (sqrt(dx * dx + dy * dy + dz * dz) > 4.1) continue;
+                if (firstOnly) return [sx, gsy + 1, sz];
+                out.add([sx, gsy + 1, sz]);
+            }
+        }
+    }
+    return out;
+}
+
+function findNightBedSite() {
+    let pb = player.blockPos;
+    let baseY = int(floor(player.y));
+    if (params.debug) logDebug("Night shelter: bed-site scan starting around (" + pb.x + "," + baseY + "," + pb.z + ").");
+    // One local scan supplies all blocks needed for greedy site + stand evaluation; evaluating the
+    // map in-script avoids dozens of per-block client round-trips.
+    let blocks = world.findBlocks([pb.x - 10, baseY - 3, pb.z - 10], [pb.x + 10, baseY + 5, pb.z + 10]);
+    let map = {};
+    for (let b in blocks) map[b.pos.x + "," + b.pos.y + "," + b.pos.z] = b;
+    if (params.debug) logDebug("Night shelter: bed-site scan gathered " + blocks.length + " block(s).");
+    let headDirs = [[1, 0, "east"], [0, 1, "south"], [-1, 0, "west"], [0, -1, "north"]];
+    // Greedy center-out: nearest ring first, then the player's own level, one lower, one higher,
+    // and all four head directions. The first valid site with a stand spot wins.
+    for (let r = 0; r <= 8; r++) {
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+                if (max(abs(dx), abs(dz)) != r) continue;
+                let fx = pb.x + dx;
+                let fz = pb.z + dz;
+                for (let yi = 0; yi < 3; yi++) {
+                    let bedY = yi == 0 ? baseY : (yi == 1 ? baseY - 1 : baseY + 1);
+                    for (let hd in headDirs) {
+                        let hx = fx + int(hd[0]);
+                        let hz = fz + int(hd[1]);
+                        if (!nightMapBedSiteOk(map, pb.x, pb.z, fx, bedY, fz, hx, hz)) continue;
+                        let site = { foot: [fx, bedY, fz], head: [hx, bedY, hz], facing: hd[2], dist: sqrt(dx * dx + dz * dz) };
+                        if (nightMapStandCandidates(map, site, true) == null) continue;
+                        let stands = nightMapStandCandidates(map, site, false);
+                        site.standSpots = stands;
+                        if (params.debug) logDebug("Night shelter bed site: foot=(" + fx + "," + bedY + "," + fz + "), head=(" + hx + "," + bedY + "," + hz + "), facing=" + site.facing + ", dist=" + site.dist + ", standSpots=" + stands.length + ".");
+                        return site;
+                    }
+                }
+            }
+        }
+    }
+    log.warn("Night shelter: no usable 2-block bed site found within 8 blocks (need two solid support blocks, clear space for the bed/player/roof, and a reachable stand spot).");
+    return null;
+}
+
+function nightGoToBedStandSpot(site) {
+    let fx = int(site.foot[0]);
+    let fy = int(site.foot[1]);
+    let fz = int(site.foot[2]);
+    let cands = site.standSpots;
+    if (cands == null || cands.length == 0) cands = nightMapStandCandidates({}, site, false);
+    for (let c in cands) {
+        let sx = int(c[0]);
+        let sy = int(c[1]);
+        let sz = int(c[2]);
+        let ok = false;
+        // Stand spots are only 2-4 blocks away: a short direct walk avoids route-planning latency;
+        // on failure, fall back to the router (and next candidate if that also fails).
+        try {
+            ok = player.walkTo([sx + 0.5, sy, sz + 0.5], { range: 0.35, timeoutTicks: 30, speed: directWalkSpeed(), jump: true, stallTicks: 15 });
+        } catch (e1) { ok = false; }
+        if (!ok) {
+            try { ok = roamSmartTo(sx, sy, sz, 0.35, "night bed site", roamingOpts({ stallTicks: 20 })); } catch (e2) { ok = false; }
+            if (ok) {
+                try { player.walkTo([sx + 0.5, sy, sz + 0.5], { range: 0.25, timeoutTicks: 40, speed: directWalkSpeed(), jump: true, stallTicks: 15 }); } catch (e3) {}
+            }
+        }
+        if (!ok) continue;
+        sleep(1);
+        let ddx = player.x - (fx + 0.5);
+        let ddz = player.z - (fz + 0.5);
+        let fd = sqrt(ddx * ddx + ddz * ddz);
+        if (params.debug) logDebug("Night shelter stand spot: target=(" + sx + "," + sy + "," + sz + "), player=(" + player.x + "," + player.y + "," + player.z + "), distToFoot=" + fd + ".");
+        if (fd < 1.8) continue;
+        opPause();
+        return true;
+    }
+    log.warn("Night shelter: could not reach a stand spot around the bed site (" + fx + "," + fy + "," + fz + ").");
+    return false;
+}
+
+function nightPlaceBed(site) {
+    let fx = int(site.foot[0]);
+    let bedY = int(site.foot[1]);
+    let fz = int(site.foot[2]);
+    let hx = int(site.head[0]);
+    let hz = int(site.head[2]);
+    if (!ensureBedInHand()) {
+        log.warn("Night shelter: bed is not in the main hand; cannot place it.");
+        return false;
+    }
+    let yaw = 0.0;
+    if (site.facing == "east") yaw = -90.0;
+    else if (site.facing == "west") yaw = 90.0;
+    else if (site.facing == "north") yaw = 180.0;
+    let held0 = inv.heldItem();
+    log.info("Night shelter: placing bed at foot=(" + fx + "," + bedY + "," + fz + ") (intended head (" + hx + "," + hz + ")); player at (" + player.blockPos.x + "," + player.y + "," + player.blockPos.z + "), held=" + (held0 == null ? "empty" : held0.id) + ".");
+    let placed = false;
+    let actualHead = null;
+    for (let attempt = 0; attempt < 4 && !placed; attempt++) {
+        // The stand spot is 2-4 blocks from the foot and the intended yaw points toward the planned
+        // head. Send the look and poll immediately on the first attempt; retries sync the look
+        // longer in case the server used a stale yaw.
+        try { player.stopMoving(); } catch (e0) {}
+        player.look(yaw, 0.0);
+        if (attempt > 0) {
+            sleep(2);
+            player.look(yaw, 0.0);
+            sleep(1);
+        } else {
+            sleep(1);
+        }
+        if (!isReplaceableAt(fx, bedY, fz)) {
+            let bf0 = world.block([fx, bedY, fz]);
+            log.warn("Night shelter: foot cell is no longer replaceable before placement (" + (bf0 == null ? "null" : bf0.id) + ").");
+            return false;
+        }
+        let ok = false;
+        let err = "";
+        try {
+            ok = world.placeBlock([fx, bedY, fz], { sneak: true });
+        } catch (e) {
+            ok = false;
+            err = String(e);
+        }
+        for (let t = 0; t < 5 && !placed; t++) {
+            let bf = world.block([fx, bedY, fz]);
+            if (bf != null && BEDS.contains(bf.id)) {
+                for (let d in [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                    let bx = fx + d[0];
+                    let bz = fz + d[1];
+                    let bn = world.block([bx, bedY, bz]);
+                    if (bn != null && BEDS.contains(bn.id)) {
+                        actualHead = [bx, bedY, bz];
+                        break;
+                    }
+                }
+                if (actualHead != null) { placed = true; break; }
+            }
+            sleep(1);
+        }
+        if (placed) break;
+        let held2 = inv.heldItem();
+        log.info("Night shelter: bed placement attempt " + (attempt + 1) + " failed (ok=" + ok + ", err=" + err + ", yaw=" + player.yaw + ", held=" + (held2 == null ? "empty" : held2.id) + ").");
+        ensureBedInHand();
+        sleep(1);
+    }
+    if (!placed || actualHead == null) return false;
+    nightBedFoot = [fx, bedY, fz];
+    nightBedHead = [actualHead[0], actualHead[1], actualHead[2]];
+    nightBedPos = nightBedFoot;
+    let dirTxt = "unknown";
+    if (actualHead[0] > fx) dirTxt = "east";
+    else if (actualHead[0] < fx) dirTxt = "west";
+    else if (actualHead[2] > fz) dirTxt = "south";
+    else if (actualHead[2] < fz) dirTxt = "north";
+    log.info("Night shelter: placed bed at (" + fx + "," + bedY + "," + fz + ")-(" + nightBedHead[0] + "," + bedY + "," + nightBedHead[2] + "), actualHeadDir=" + dirTxt + ".");
+    return true;
+}
+
+// Moves the player onto the placed bed so the shelter can be built around them.
+function nightStepOnBed() {
+    let fx = int(nightBedFoot[0]);
+    let bedY = int(nightBedFoot[1]);
+    let fz = int(nightBedFoot[2]);
+    let hx = int(nightBedHead[0]);
+    let hz = int(nightBedHead[2]);
+    let targets = [[hx + 0.5, bedY + 1.0, hz + 0.5], [fx + 0.5, bedY + 1.0, fz + 0.5]];
+    for (let t in targets) {
+        try {
+            player.walkTo([t[0], t[1], t[2]], { range: 0.75, timeoutTicks: 80, speed: directWalkSpeed(), jump: true, stallTicks: 20 });
+        } catch (e) {}
+        sleep(1);
+        let pb = player.blockPos;
+        let onBed = (pb.x == fx && pb.z == fz) || (pb.x == hx && pb.z == hz);
+        if (onBed && player.y >= bedY + 0.35 && player.y <= bedY + 1.1) {
+            log.info("Night shelter: standing on the bed at (" + player.blockPos.x + "," + player.y + "," + player.blockPos.z + ").");
+            return true;
+        }
+    }
+    // Try a short Baritone move to the bed centre.
+    try { player.moveTo([fx + 0.5, bedY + 0.6, fz + 0.5], 0.7, 100, roamingOpts({ allowUnderground: true, stallTicks: 30 })); } catch (e2) {}
+    sleep(1);
+    let pb = player.blockPos;
+    let onBed = (pb.x == fx && pb.z == fz) || (pb.x == hx && pb.z == hz);
+    if (onBed && player.y >= bedY + 0.35) return true;
+    log.warn("Night shelter: could not step onto the bed (player at " + pb.x + "," + player.y + "," + pb.z + ").");
+    return false;
+}
+
+function nightHoldSandstone() {
+    let held = inv.heldItem();
+    if (held != null && held.id == SANDSTONE) return true;
+    let slot = inv.hold(SANDSTONE);
+    sleep(2);
+    held = inv.heldItem();
+    return held != null && held.id == SANDSTONE;
+}
+
+// Places one sandstone shell block. Existing non-replaceable blocks are skipped (not mined or
+// replaced); replaceable/air positions receive sandstone. Returns "placed", "skip" or "fail".
+function nightPlaceShellBlock(x, y, z) {
+    let b = world.block([x, y, z]);
+    if (b == null) return "fail";
+    if (!(b.air || b.replaceable || b.fluid != null)) return "skip";
+    if (!nightHoldSandstone()) return "fail";
+    try {
+        world.placeBlock([x, y, z]);
+    } catch (e) {
+        logDebug("Night shelter: place at (" + x + "," + y + "," + z + ") failed: " + e);
+    }
+    sleep(1);
+    let nb = world.block([x, y, z]);
+    if (nb != null && nb.id == SANDSTONE) {
+        let key = x + "," + y + "," + z;
+        let exists = false;
+        for (let p in nightPlacedSandstone) {
+            if (p[0] == x && p[1] == y && p[2] == z) { exists = true; break; }
+        }
+        if (!exists) nightPlacedSandstone.add([x, y, z]);
+        return "placed";
+    }
+    // One retry (a briefly obstructed support/face can fail the first click).
+    try { world.placeBlock([x, y, z]); } catch (e2) {}
+    sleep(1);
+    nb = world.block([x, y, z]);
+    if (nb != null && nb.id == SANDSTONE) {
+        nightPlacedSandstone.add([x, y, z]);
+        return "placed";
+    }
+    return "fail";
+}
+
+function nightExtCells(foot, head) {
+    let cells = [];
+    let seen = {};
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    let bedCells = [[int(foot[0]), int(foot[2])], [int(head[0]), int(head[2])]];
+    for (let bc in bedCells) {
+        for (let d in dirs) {
+            let nx = bc[0] + d[0];
+            let nz = bc[1] + d[1];
+            if ((nx == int(foot[0]) && nz == int(foot[2])) || (nx == int(head[0]) && nz == int(head[2]))) continue;
+            let key = nx + "," + nz;
+            if (seen[key] == true) continue;
+            seen[key] = true;
+            cells.add([nx, nz]);
+        }
+    }
+    return cells;
+}
+
+// Builds the 5-layer sandstone shell: 6 ground-level extensions (skipped where ground already
+// exists), 6 walls x 3 layers from the bed layer to eye level, then an auxiliary block and two
+// roof blocks over the bed footprint. Returns true when the roof is closed.
+function nightTrackBatchResult(res) {
+    if (res == null || res.placed == null) return 0;
+    let added = 0;
+    for (let p in res.placed) {
+        let x = int(p[0]);
+        let y = int(p[1]);
+        let z = int(p[2]);
+        let exists = false;
+        for (let q in nightPlacedSandstone) {
+            if (q[0] == x && q[1] == y && q[2] == z) { exists = true; break; }
+        }
+        if (!exists) { nightPlacedSandstone.add([x, y, z]); added++; }
+    }
+    return added;
+}
+
+// Tracks positions from a failed batch that are now sandstone (they were placed by the first
+// attempt just after the timeout, so a retry reports them as existing); ensures cleanup removes them.
+function nightTrackPositionsIfPlaced(positions) {
+    if (positions == null) return 0;
+    let added = 0;
+    for (let p in positions) {
+        let x = int(p[0]);
+        let y = int(p[1]);
+        let z = int(p[2]);
+        let b = world.block([x, y, z]);
+        if (b == null || b.id != SANDSTONE) continue;
+        let exists = false;
+        for (let q in nightPlacedSandstone) {
+            if (q[0] == x && q[1] == y && q[2] == z) { exists = true; break; }
+        }
+        if (!exists) { nightPlacedSandstone.add([x, y, z]); added++; }
+    }
+    return added;
+}
+
+// Builds the 5-layer sandstone shell with the fast batch placement API: all ground-level and
+// wall positions in one call, then auxiliary + roof positions per candidate. Each block is
+// verified by the host (placed/skipped/failed); failed positions are retried once; the roof must
+// close before the player sleeps.
+function nightBuildShell() {
+    let foot = nightBedFoot;
+    let head = nightBedHead;
+    let fx = int(foot[0]);
+    let bedY = int(foot[1]);
+    let fz = int(foot[2]);
+    let hx = int(head[0]);
+    let hz = int(head[2]);
+    let sy = bedY - 1;
+    let cells = nightExtCells(foot, head);
+    if (!nightHoldSandstone()) {
+        log.warn("Night shelter: sandstone is not in the main hand; cannot build the shell.");
+        return false;
+    }
+    log.info("Night shelter: building sandstone shell around bed at (" + fx + "," + bedY + "," + fz + "); extensions=" + cells.length + ", sandstone in inventory=" + inv.count(SANDSTONE) + ".");
+
+    // Layer 1 (ground support level extensions): best-effort only. The wall layers can be
+    // supported by the bed/head and by lower wall blocks, so an unsupported ground gap must never
+    // abort the whole shelter. Missing/failed ground extensions are simply ignored.
+    let groundPositions = [];
+    for (let cell in cells) groundPositions.add([int(cell[0]), sy, int(cell[1])]);
+    // Layers 2-4 (walls from bed layer to eye level): these are required.
+    let wallPositions = [];
+    for (let dy = 1; dy <= 3; dy++) {
+        for (let cell in cells) wallPositions.add([int(cell[0]), sy + dy, int(cell[1])]);
+    }
+
+    let placedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+
+    if (groundPositions.length > 0) {
+        let gres = world.placeBatch(groundPositions, { id: SANDSTONE });
+        placedCount += nightTrackBatchResult(gres);
+        skippedCount += gres == null ? 0 : int(gres.skipped.length) + int(gres.existing.length);
+        let gfailed = gres == null ? groundPositions.length : int(gres.failed.length);
+        if (gfailed > 0 && gres != null && gres.failed.length > 0) {
+            let gretry = world.placeBatch(gres.failed, { id: SANDSTONE });
+            placedCount += nightTrackBatchResult(gretry);
+            placedCount += nightTrackPositionsIfPlaced(gres.failed);
+            skippedCount += int(gretry.skipped.length) + int(gretry.existing.length);
+            gfailed = int(gretry.failed.length);
+        }
+        if (gfailed > 0) log.info("Night shelter: " + gfailed + " ground-level extension(s) could not be placed; continuing with the walls (they can be supported by the bed and existing blocks).");
+    }
+
+    let res = world.placeBatch(wallPositions, { id: SANDSTONE });
+    placedCount += nightTrackBatchResult(res);
+    skippedCount += res == null ? 0 : int(res.skipped.length) + int(res.existing.length);
+    let wallFailedCount = res == null ? wallPositions.length : int(res.failed.length);
+    let wallFailedList = res == null ? wallPositions : res.failed;
+    if (wallFailedCount > 0 && wallFailedList != null && wallFailedList.length > 0) {
+        log.info("Night shelter: retrying " + wallFailedCount + " wall placement(s) that failed.");
+        let retry = world.placeBatch(wallFailedList, { id: SANDSTONE });
+        placedCount += nightTrackBatchResult(retry);
+        placedCount += nightTrackPositionsIfPlaced(wallFailedList);
+        skippedCount += int(retry.skipped.length) + int(retry.existing.length);
+        wallFailedCount = int(retry.failed.length);
+        if (wallFailedCount > 0 && retry.failed != null) wallFailedList = retry.failed;
+    }
+    failedCount = wallFailedCount;
+    if (failedCount > 0) {
+        let failTxt = "";
+        if (wallFailedList != null) {
+            let shown = 0;
+            for (let fp in wallFailedList) {
+                let fx2 = int(fp[0]);
+                let fy2 = int(fp[1]);
+                let fz2 = int(fp[2]);
+                if (shown > 0) failTxt = failTxt + "; ";
+                failTxt = failTxt + "(" + fx2 + "," + fy2 + "," + fz2 + ")";
+                shown++;
+                if (shown >= 8) break;
+            }
+        }
+        log.warn("Night shelter: " + failedCount + " wall block(s) could not be placed after retry (" + failTxt + "); abandoning the shelter build.");
+        return false;
+    }
+
+    // Roof (layer 5): auxiliary block above a layer-4 extension adjacent to the foot, then two roof
+    // blocks above the bed footprint. Try foot-adjacent candidates if the first has no support.
+    let roofY = sy + 4;
+    let auxCandidates = [];
+    for (let cell in cells) {
+        let x = int(cell[0]);
+        let z = int(cell[1]);
+        if (abs(x - fx) + abs(z - fz) == 1) auxCandidates.add([x, z]);
+    }
+    let roofOk = false;
+    for (let cand in auxCandidates) {
+        let ax = int(cand[0]);
+        let az = int(cand[1]);
+        let bf = world.block([fx, roofY, fz]);
+        let bh = world.block([hx, roofY, hz]);
+        let fNeed = bf != null && (bf.air || bf.replaceable || bf.fluid != null);
+        let hNeed = bh != null && (bh.air || bh.replaceable || bh.fluid != null);
+        if (!fNeed && !hNeed) { roofOk = true; break; }
+
+        let roofPositions = [[ax, roofY, az]];
+        if (fNeed) roofPositions.add([fx, roofY, fz]);
+        if (hNeed) roofPositions.add([hx, roofY, hz]);
+        let rr = world.placeBatch(roofPositions, {id: SANDSTONE});
+        placedCount += nightTrackBatchResult(rr);
+        skippedCount += int(rr.skipped.length) + int(rr.existing.length);
+        let rf = int(rr.failed.length);
+        if (rf > 0) {
+            let roofFailed = rr.failed;
+            let rr2 = world.placeBatch(roofFailed, {id: SANDSTONE});
+            placedCount += nightTrackBatchResult(rr2);
+            placedCount += nightTrackPositionsIfPlaced(roofFailed);
+            skippedCount += int(rr2.skipped.length) + int(rr2.existing.length);
+            rf = int(rr2.failed.length);
+            failedCount += rf;
+        }
+        bf = world.block([fx, roofY, fz]);
+        bh = world.block([hx, roofY, hz]);
+        let fClosed = bf != null && !(bf.air || bf.replaceable || bf.fluid != null);
+        let hClosed = bh != null && !(bh.air || bh.replaceable || bh.fluid != null);
+        if (fClosed && hClosed) { roofOk = true; break; }
+    }
+    log.info("Night shelter: shell built: placed=" + placedCount + ", skipped-existing=" + skippedCount + ", failed=" + failedCount + ", tracked=" + nightPlacedSandstone.length + ", roofClosed=" + roofOk + ".");
+    if (!roofOk) {
+        log.warn("Night shelter: could not close the roof over the bed; abandoning the shelter build.");
+        return false;
+    }
+    return true;
+}
+
+// world.timeOfDay is the raw total world time and keeps growing past 24000 after a bed skip;
+// all night/day decisions use the time of day within a 24000-tick day.
+function nightDayTime() {
+    let t = world.timeOfDay;
+    let m = t - floor(t / 24000.0) * 24000.0;
+    return int(floor(m));
+}
+
+// Right-clicks the bed and waits until the player is actually sleeping; then waits until dawn,
+// even if the player gets up early (never re-sleeps automatically).
+function nightSleepUntilDawn() {
+    let slept = false;
+    for (let attempt = 0; attempt < 4 && !slept; attempt++) {
+        let target = (attempt % 2 == 0) ? nightBedFoot : nightBedHead;
+        try { player.lookAt([target[0] + 0.5, target[1] + 0.5, target[2] + 0.5], { wait: true }); } catch (e) {}
+        sleep(1);
+        try { world.useBlock(nightBedFoot, { hand: "main" }); } catch (e2) {}
+        for (let i = 0; i < 40; i++) {
+            if (player.sleeping) { slept = true; break; }
+            sleep(1);
+        }
+    }
+    if (!slept) {
+        // Mobs or another sleep restriction can legitimately prevent sleeping even though the
+        // shelter is complete. Do NOT abandon/dismantle it: stay inside the intact shelter and
+        // simply wait for dawn, then run the normal dawn cleanup/high-jump flow.
+        log.warn("Night shelter: could not sleep after several attempts (monsters or another sleep restriction); keeping the shelter intact and waiting for dawn.");
+        try { chat.info("Night shelter: could not sleep (monsters or another sleep restriction); staying inside the shelter until dawn."); } catch (eChat) {}
+    } else {
+        log.info("Night shelter: sleeping in the bed; waiting for dawn (timeOfDay=" + world.timeOfDay + ").");
+    }
+    let guard = 0;
+    while (guard < 2400) {
+        guard++;
+        let tod = nightDayTime();
+        if (tod < NIGHT_DAY_START || tod >= NIGHT_DAWN_START) break;
+        sleep(10);
+    }
+    // Give the server a moment to wake the player at dawn; never re-sleep.
+    let w = 0;
+    while (player.sleeping && w < 100) { w++; sleep(2); }
+    if (player.sleeping) log.warn("Night shelter: still marked sleeping after dawn; proceeding to cleanup.");
+    log.info("Night shelter: dawn reached (timeOfDay=" + world.timeOfDay + "); waiting is over.");
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Night shelter: cleanup, drop pickup, dawn high jump, orchestration
+// ---------------------------------------------------------------------------
+
+let nightDirty = false;
+let nightCleaned = true;
+let nightCleanupCenter = null;
+let nightLeftoverDrops = 0;
+
+// Frees one empty inventory slot for non-stackable pickups (bed) or crafted results: merge sand
+// stacks first, then drop the least-count sand stack. If ground items are instantly picked up,
+// drop those newly picked stacks; if it keeps happening, move away and retry.
+function nightEnsureEmptySlot(reason) {
+    if (inv.freeSlots() > 0) return true;
+    log.info("Night inventory (" + reason + "): no empty slot; merging sand stacks.");
+    inv.compact(SAND);
+    if (inv.freeSlots() > 0) return true;
+    let attempts = 0;
+    while (attempts < 4 && inv.freeSlots() == 0) {
+        attempts++;
+        let sig = inventorySignature();
+        let dropped = inv.dropLeast(SAND);
+        if (dropped == null) break;
+        log.info("Night inventory (" + reason + "): dropped the least sand stack (" + dropped.count + " sand) to free a slot (attempt " + attempts + ").");
+        sleep(4);
+        if (inv.freeSlots() > 0) return true;
+        let picked = newlyPickedSlots(sig);
+        let droppedPicked = 0;
+        for (let slot in picked) {
+            let it = inv.get(int(slot));
+            if (it == null) continue;
+            if (it.id == SANDSTONE || BEDS.contains(it.id)) continue;
+            inv.dropSlot(int(slot), true);
+            droppedPicked++;
+        }
+        if (droppedPicked > 0) {
+            log.info("Night inventory (" + reason + "): dropped " + droppedPicked + " stack(s) picked up immediately from the ground; retrying.");
+            sleep(4);
+        } else break;
+    }
+    if (inv.freeSlots() > 0) return true;
+
+    log.info("Night inventory (" + reason + "): still picking up ground items; moving away and retrying.");
+    let pb = player.blockPos;
+    let moved = false;
+    for (let d in DIRS8) {
+        let nx = pb.x + d[0] * 6;
+        let nz = pb.z + d[1] * 6;
+        let sy = world.surfaceY(nx, nz);
+        if (sy < 0) continue;
+        try {
+            if (roamSmartTo(nx, sy + 1.0, nz, 1, "night inventory move away", roamingOpts({ stallTicks: 30 }))) { moved = true; break; }
+        } catch (e) {}
+    }
+    if (moved) {
+        inv.compact(SAND);
+        if (inv.freeSlots() > 0) return true;
+        let dropped = inv.dropLeast(SAND);
+        if (dropped != null) {
+            log.info("Night inventory (" + reason + "): dropped the least sand stack (" + dropped.count + " sand) after moving away.");
+            sleep(4);
+        }
+    }
+    return inv.freeSlots() > 0;
+}
+
+// Sorts placed blocks by descending Y so the roof is removed before the walls below it.
+function sortPositionsDescY(list) {
+    for (let i = 1; i < list.length; i++) {
+        let cur = list[i];
+        let j = i - 1;
+        while (j >= 0 && int(list[j][1]) < int(cur[1])) {
+            list[j + 1] = list[j];
+            j = j - 1;
+        }
+        list[j + 1] = cur;
+    }
+}
+
+// Mines only the sandstone blocks placed by the script (not natural ones), using a pickaxe with
+// at least nightPickaxeMinDurability remaining durability; if none qualifies, non-tool mining is
+// used and sandstone drops nothing. Then switches to a non-tool item and breaks the bed.
+function nightMineShelterBlocks(dawn) {
+    let pick = selectNightPickaxe(int(params.nightPickaxeMinDurability));
+    let havePick = pick != null;
+    if (havePick) {
+        log.info("Night cleanup: using " + pick.id + " (durability " + pick.durability + ") for the placed sandstone.");
+    } else {
+        log.info("Night cleanup: no pickaxe with durability >= " + params.nightPickaxeMinDurability + "; breaking the placed sandstone by hand (no sandstone drops).");
+        selectNonTool("sandstone cleanup");
+    }
+
+    let pending = [];
+    for (let p in nightPlacedSandstone) pending.add([p[0], p[1], p[2]]);
+    sortPositionsDescY(pending);
+    let guard = 0;
+    while (pending.length > 0 && guard < 160) {
+        guard++;
+        let remaining = [];
+        let progressed = false;
+        for (let p in pending) {
+            let x = int(p[0]);
+            let y = int(p[1]);
+            let z = int(p[2]);
+            let b = world.block([x, y, z]);
+            if (b == null || b.id != SANDSTONE) continue;
+            if (!player.inReach([x + 0.5, y + 0.5, z + 0.5], 0.25)) {
+                remaining.add(p);
+                continue;
+            }
+            if (havePick) {
+                let held = inv.heldItem();
+                if (held == null || !PICKAXES.contains(held.id) || held.durability < 1) {
+                    let np = selectNightPickaxe(int(params.nightPickaxeMinDurability));
+                    if (np == null) {
+                        havePick = false;
+                        selectNonTool("sandstone cleanup");
+                    }
+                }
+            } else {
+                let held2 = inv.heldItem();
+                if (held2 != null && isToolItemId(held2.id)) selectNonTool("sandstone cleanup");
+            }
+            try { world.mine([x, y, z], { timeoutTicks: 200 }); } catch (e) {}
+            sleep(1);
+            b = world.block([x, y, z]);
+            if (b == null || b.id != SANDSTONE) progressed = true;
+            else remaining.add(p);
+        }
+        pending = remaining;
+        if (pending.length == 0) break;
+        if (!progressed) {
+            // Try moving closer to the first remaining block (e.g. a low corner out of reach).
+            let t = remaining[0];
+            let sy = world.surfaceY(int(t[0]), int(t[2]));
+            let moved = false;
+            if (sy >= 0) {
+                try { moved = roamSmartTo(int(t[0]), sy + 1.0, int(t[2]), 2, "night cleanup move", roamingOpts({ allowUnderground: true, stallTicks: 30 })); } catch (e2) {}
+            }
+            if (!moved) sleep(5);
+            if (guard > 30 && !moved) break;
+        }
+    }
+    if (pending.length > 0) log.warn("Night cleanup: " + pending.length + " placed sandstone block(s) could not be mined (unreachable or already changed).");
+    nightPlacedSandstone = [];
+
+    // Break the bed with a non-tool item to save tool durability.
+    selectNonTool("bed cleanup");
+    for (let end in [nightBedFoot, nightBedHead]) {
+        if (end == null) continue;
+        let x = int(end[0]);
+        let y = int(end[1]);
+        let z = int(end[2]);
+        let b = world.block([x, y, z]);
+        if (b == null || !BEDS.contains(b.id)) continue;
+        try { world.mine([x, y, z], { timeoutTicks: 100 }); } catch (e3) {}
+        sleep(2);
+        b = world.block([x, y, z]);
+        if (b != null && BEDS.contains(b.id)) {
+            try { world.mine([x, y, z], { timeoutTicks: 100 }); } catch (e4) {}
+            sleep(2);
+        }
+    }
+    log.info("Night cleanup: placed sandstone and bed mining finished.");
+}
+
+// Walks to drops in the given id list and waits for auto-pickup; bed ids are passed first by the
+// caller so the bed is picked up before sandstone. Frees inventory space as needed.
+function nightCollectDrops(ids, label, center, quietLimit) {
+    if (center == null) center = [player.x, player.y, player.z];
+    if (quietLimit == null || quietLimit < 1) quietLimit = 8;
+    // Scan immediately: normal cleanup drops already exist, and falling/late-spawning drops are
+    // covered by the per-target settle wait and the empty-scan window. No fixed idle pause.
+    let guard = 0;
+    let quiet = 0;
+    let failed = {};
+    let maxPerDrop = 2;
+    let pickedCount = 0;
+    let lastFailKey = "";
+    while (guard < 180) {
+        guard++;
+        let drops = world.itemDrops(center, 24.0, ids, { maxDropDepth: 24.0, maxRelativeDepth: 16.0, maxCoverDepth: 16.0 });
+        let live = [];
+        for (let d in drops) {
+            if (d.removed != true) live.add(d);
+        }
+        if (live.length == 0) {
+            // Wait through several empty scans so late-spawning entities are still caught; the final
+            // sweep in runNightShelter also rechecks after the high jump.
+            quiet++;
+            if (quiet >= quietLimit) break;
+            sleep(4);
+            continue;
+        }
+        quiet = 0;
+
+        // Choose the nearest live drop that has not failed yet; a drop stuck on a ledge/in a hole
+        // must never block the other, easily reachable drops on the ground.
+        let target = null;
+        let targetKey = "";
+        for (let d in live) {
+            let key = d.entityId + "";
+            if (failed[key] == null) {
+                target = d;
+                targetKey = key;
+                break;
+            }
+        }
+        if (target == null) {
+            // Every remaining drop has failed once: allow a second attempt for the least-failed one.
+            let bestF = 999;
+            for (let d in live) {
+                let key = d.entityId + "";
+                let f = int(failed[key]);
+                if (f < maxPerDrop && f < bestF) {
+                    bestF = f;
+                    target = d;
+                    targetKey = key;
+                }
+            }
+            if (target == null) {
+                log.warn("Night cleanup: " + live.length + " " + label + " drop(s) could not be reached after retries.");
+                break;
+            }
+        }
+
+        let pos = target.pos;
+        let tx = pos.x;
+        let ty = pos.y;
+        let tz = pos.z;
+        let targetId = BEDS[0];
+        try { targetId = target.item.id; } catch (e0) {}
+        if (inv.spaceFor(targetId) <= 0) {
+            if (inv.freeSlots() == 0) nightEnsureEmptySlot("pickup " + label);
+            if (inv.spaceFor(targetId) <= 0) {
+                let cur = 0;
+                if (failed[targetKey] != null) cur = int(failed[targetKey]);
+                failed[targetKey] = cur + 1;
+                sleep(2);
+                continue;
+            }
+        }
+        let before = int(target.itemCount);
+        let picked = false;
+        // If the item entity is still falling, give it a moment and resample its position.
+        if (target.onGround != true) {
+            for (let s = 0; s < 12; s++) {
+                if (target.removed) { picked = true; break; }
+                sleep(1);
+            }
+            if (!picked && !target.removed) {
+                pos = target.pos;
+                tx = pos.x; ty = pos.y; tz = pos.z;
+                before = int(target.itemCount);
+            }
+        }
+        // 1) Walk to the drop with jumping enabled.
+        if (!picked) {
+            try { player.walkTo([tx, ty, tz], { range: 1.1, timeoutTicks: 80, speed: directWalkSpeed(), jump: true, stallTicks: 25 }); } catch (e1) {}
+            for (let i = 0; i < 16; i++) {
+                if (target.removed || int(target.itemCount) < before) { picked = true; break; }
+                sleep(1);
+            }
+        }
+        // 2) Move directly to the drop (handles steps and short descents).
+        if (!picked) {
+            try { player.moveTo([tx, ty, tz], 0.9, 100, roamingOpts({ allowUnderground: true, stallTicks: 30 })); } catch (e2) {}
+            for (let i = 0; i < 20; i++) {
+                if (target.removed || int(target.itemCount) < before) { picked = true; break; }
+                sleep(1);
+            }
+        }
+        // 3) Air-Jump to the drop regardless of horizontal distance: handles drops on ledges, in
+        //    shallow holes or otherwise unreachable on foot when the inventory has room.
+        if (!picked) {
+            let dx = tx - player.x;
+            let dy = ty - player.y;
+            let dz = tz - player.z;
+            if (sqrt(dx * dx + dy * dy + dz * dz) <= 16.0) {
+                try {
+                    player.airJumpPickup([tx, ty, tz], {
+                        speed: 0.28,
+                        speedBps: airJumpSpeedBps(),
+                        alignRange: 0.25,
+                        maxLift: 10.0,
+                        timeoutTicks: 160,
+                        stuckTicks: 60,
+                        noFall: false,
+                        landingJump: true,
+                        jumpTicks: 1,
+                        burstTicks: int(params.airJumpBurstTicks),
+                        recoverTicks: int(params.airJumpRecoverTicks)
+                    });
+                } catch (e3) {}
+                for (let i = 0; i < 24; i++) {
+                    if (target.removed || int(target.itemCount) < before) { picked = true; break; }
+                    sleep(1);
+                }
+            }
+        }
+        if (picked) {
+            failed.remove(targetKey);
+            pickedCount++;
+            quiet = 0;
+            sleep(2);
+        } else {
+            let cur = 0;
+            if (failed[targetKey] != null) cur = int(failed[targetKey]);
+            failed[targetKey] = cur + 1;
+            log.warn("Night cleanup: could not pick up " + label + " drop at (" + tx + "," + ty + "," + tz + ") (attempt " + (cur + 1) + "); trying other drops/retrying.");
+            sleep(3);
+        }
+    }
+    sleep(4);
+    let left = world.itemDrops(center, 24.0, ids, { maxDropDepth: 24.0, maxRelativeDepth: 16.0, maxCoverDepth: 16.0 });
+    let liveCount = 0;
+    for (let d2 in left) if (d2.removed != true) liveCount++;
+    if (liveCount > 0) log.warn("Night cleanup: " + liveCount + " " + label + " drop(s) still remain near the shelter.");
+    else logDebug("Night cleanup: " + label + " area clear (picked=" + pickedCount + ", guard=" + guard + ").");
+    return liveCount;
+}
+
+function nightCleanupShelter(dawn) {
+    nightLeftoverDrops = 0;
+    if (nightBedFoot == null && nightPlacedSandstone.length == 0) return true;
+    nightCleanupCenter = nightBedFoot != null ? [nightBedFoot[0], nightBedFoot[1], nightBedFoot[2]] : [player.x, player.y, player.z];
+    log.info("Night cleanup: collecting the shelter (dawn=" + dawn + ", placed sandstone=" + nightPlacedSandstone.length + ", bed=" + (nightBedFoot != null) + ").");
+    try {
+        nightMineShelterBlocks(dawn);
+    } catch (e) {
+        log.warn("Night cleanup: mining the shelter failed: " + e);
+    }
+    // All blocks are mined first; then pick up the bed before sandstone. Both scans re-check for
+    // late-spawning drops and only require a free slot when the item actually needs one.
+    let leftBed = 0;
+    let leftSand = 0;
+    try { leftBed = int(nightCollectDrops(BEDS, "bed", nightCleanupCenter, 2)); } catch (e2) { log.warn("Night cleanup: bed pickup failed: " + e2); }
+    try { leftSand = int(nightCollectDrops([SANDSTONE], "sandstone", nightCleanupCenter, 4)); } catch (e3) { log.warn("Night cleanup: sandstone pickup failed: " + e3); }
+    nightLeftoverDrops = leftBed + leftSand;
+    if (nightLeftoverDrops > 0) log.warn("Night cleanup: " + nightLeftoverDrops + " drop(s) still remain after the first cleanup pass.");
+    nightDirty = false;
+    nightCleaned = true;
+    log.info("Night cleanup: finished (leftover drops=" + nightLeftoverDrops + ").");
+    return true;
+}
+
+function nightFinalDropSweep(reason) {
+    if (nightCleanupCenter == null) return 0;
+    let ids = [];
+    for (let bedId in BEDS) ids.add(bedId);
+    ids.add(SANDSTONE);
+    ids.add(SAND);
+    let anyLive = false;
+    try {
+        let scan = world.itemDrops(nightCleanupCenter, 24.0, ids, { maxDropDepth: 24.0, maxRelativeDepth: 16.0, maxCoverDepth: 16.0 });
+        for (let d in scan) if (d.removed != true) anyLive = true;
+    } catch (eScan) { anyLive = true; }
+    if (!anyLive && nightLeftoverDrops <= 0) return 0;
+    log.info("Night cleanup: final drop sweep near the shelter (" + reason + ", known leftover=" + nightLeftoverDrops + ").");
+    let left = 0;
+    try { left = int(nightCollectDrops(ids, "leftover", nightCleanupCenter, 8)); } catch (e) { log.warn("Night cleanup: final drop sweep failed: " + e); left = nightLeftoverDrops; }
+    nightLeftoverDrops = left;
+    if (left > 0) {
+        log.warn("Night cleanup: " + left + " drop(s) near the shelter still need pickup.");
+        chat.info("Night cleanup: " + left + " drop(s) near the shelter still need pickup.");
+    }
+    return left;
+}
+
+function restoreDawnModules() {
+    if (!dawnBorrowed) return;
+    dawnBorrowed = false;
+    try { modules.detach("high-jump"); } catch (e) {}
+    try { modules.detach("no-fall"); } catch (e2) {}
+    log.info("Dawn high jump: restored High Jump / No Fall modules (active now: high-jump=" + modules.active("high-jump") + ", no-fall=" + modules.active("no-fall") + ").");
+}
+
+// Finds the nearest column with open sky up to the jump height and solid ground near the
+// player; returns [x, standY, z] or null.
+function nightColumnOpenSky(x, z) {
+    let ty = world.surfaceY(x, z);
+    if (ty < 0) return null;
+    let standY = ty + 1;
+    if (abs(standY - player.y) > 3.0) return null;
+    let top = world.block([x, ty, z]);
+    if (top == null || top.fluid != null) return null;
+    if (top.air || top.replaceable) return null;
+    return [x, standY, z];
+}
+
+function nightFindOpenSkyColumn() {
+    let pb = player.blockPos;
+    // Greedy center-out: the player's own column is checked first, so after shelter cleanup the
+    // jump almost always starts immediately without any search or walking. Only if that column is
+    // covered are the surrounding rings checked, nearest first.
+    for (let r = 0; r <= 5; r++) {
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+                if (max(abs(dx), abs(dz)) != r) continue;
+                let c = nightColumnOpenSky(pb.x + dx, pb.z + dz);
+                if (c != null) return c;
+            }
+        }
+    }
+    return null;
+}
+
+function runDawnHighJump() {
+    if (!params.dawnHighJump) return false;
+    let col = nightFindOpenSkyColumn();
+    if (col == null) {
+        log.warn("Dawn high jump: no open-sky column found within 5 blocks; skipping.");
+        return false;
+    }
+    let sx = int(col[0]);
+    let sy = int(col[1]);
+    let sz = int(col[2]);
+    let pbNow = player.blockPos;
+    let alreadyAtColumn = pbNow.x == sx && pbNow.z == sz && abs(player.y - sy) < 0.8;
+    if (alreadyAtColumn) {
+        log.info("Dawn high jump: already at open-sky column (" + sx + "," + sy + "," + sz + ").");
+        try { player.stopMoving(); } catch (eStop) {}
+    } else {
+        log.info("Dawn high jump: moving to open-sky column (" + sx + "," + sy + "," + sz + ").");
+        let moved = false;
+        // The chosen column is normally the player's own column or an adjacent one: try a short
+        // direct walk first and only fall back to route planning if that fails.
+        try {
+            moved = player.walkTo([sx + 0.5, sy, sz + 0.5], { range: 0.8, timeoutTicks: 80, speed: directWalkSpeed(), jump: true, stallTicks: 20 });
+        } catch (eMove) { moved = false; }
+        if (!moved) {
+            try { moved = roamSmartTo(sx, sy, sz, 1, "dawn high jump site", roamingOpts({ stallTicks: 30 })); } catch (eRoute) { moved = false; }
+        }
+        if (!moved) {
+            log.warn("Dawn high jump: could not reach the open-sky column; skipping.");
+            return false;
+        }
+        sleep(1);
+    }
+    let startY = player.y;
+    let targetY = startY + int(params.dawnJumpHeight);
+    if (targetY > 312) targetY = 312;
+    if (targetY - startY < 8) {
+        log.warn("Dawn high jump: not enough build height above y=" + startY + " for a useful jump; skipping.");
+        return false;
+    }
+    let mult = params.dawnJumpMultiplier;
+    if (mult < 1.0) mult = 1.0;
+    if (mult > 12.0) mult = 12.0;
+    log.info("Dawn high jump: modules before attach (high-jump=" + modules.active("high-jump") + ", no-fall=" + modules.active("no-fall") + ").");
+    try {
+        modules.attach("high-jump", { "jump-multiplier": mult });
+        modules.attach("no-fall", { "mode": "packet" });
+        dawnBorrowed = true;
+    } catch (e) {
+        log.warn("Dawn high jump: could not enable High Jump / No Fall: " + e);
+        restoreDawnModules();
+        return false;
+    }
+    player.sneak(false);
+    player.sprint(false);
+    // Each jump is monitored every tick. We only jump again after the player has clearly started
+    // falling (a short falling window resets flight checks and makes repeated jumps unnecessary
+    // while still climbing). As soon as y reaches the target - including while still rising - we
+    // stop calling jump completely and simply wait for the fall to finish. This prevents the old
+    // "bounce again during descent" loop at high multipliers.
+    let fallResetTicks = int(params.airJumpRecoverTicks);
+    if (fallResetTicks < 6) fallResetTicks = 6;
+    if (fallResetTicks > 20) fallResetTicks = 20;
+    log.info("Dawn high jump: climbing from y=" + startY + " toward y=" + targetY + " (multiplier=" + mult + ", fallResetTicks=" + fallResetTicks + ").");
+    let reached = false;
+    let jumps = 0;
+    let maxJumps = 80;
+    let totalTicks = 0;
+    let maxTotalTicks = 2400;
+    while (jumps < maxJumps && totalTicks < maxTotalTicks && !reached) {
+        if (player.y >= targetY) { reached = true; break; }
+        player.jump();
+        jumps++;
+        let peakY = player.y;
+        let fallingTicks = 0;
+        let sinceJump = 0;
+        while (totalTicks < maxTotalTicks) {
+            sleep(1);
+            totalTicks++;
+            sinceJump++;
+            let y = player.y;
+            if (y >= targetY) { reached = true; break; }
+            if (y > peakY) peakY = y;
+            if (y < peakY - 0.15) fallingTicks++;
+            else if (fallingTicks > 0) fallingTicks = 0;
+            if (fallingTicks >= fallResetTicks) break;
+            if (player.onGround && sinceJump > 2) break;
+        }
+        logDebug("Dawn high jump: jump " + jumps + " ended at y=" + player.y + " (peakY=" + peakY + ", fallingTicks=" + fallingTicks + ", reached=" + reached + ").");
+        if (reached) break;
+    }
+    log.info("Dawn high jump: ascent finished at y=" + player.y + " (target y=" + targetY + ", reached=" + reached + ", jumps=" + jumps + ", ticks=" + totalTicks + "); dropping.");
+    if (!reached) log.warn("Dawn high jump: target y=" + targetY + " was not reached after " + jumps + " jump(s); stopping and falling.");
+    // Never call player.jump() from here on: wait for the fall to finish before restoring modules.
+    let landGuard = 0;
+    while (!player.onGround && landGuard < 800) {
+        landGuard++;
+        sleep(2);
+    }
+    if (player.onGround) {
+        log.info("Dawn high jump: landed at (" + player.blockPos.x + "," + player.blockPos.y + "," + player.blockPos.z + ").");
+    } else {
+        log.warn("Dawn high jump: did not detect landing after " + landGuard + " checks.");
+    }
+    restoreDawnModules();
+    sleep(4);
+    return reached;
+}
+
+function runNightShelter() {
+    nightAbortReason = "";
+    nightAbortChat = false;
+    nightPlacedSandstone = [];
+    nightBedFoot = null;
+    nightBedHead = null;
+    nightBedPos = null;
+    nightDirty = false;
+    nightCleaned = true;
+    nightAcquireActive = true;
+    log.info("Night shelter: night in the overworld desert; starting (bed in inventory=" + (findBedInInventory() != null) + ", sandstone=" + inv.count(SANDSTONE) + ", sand=" + inv.count(SAND) + ", storage points=" + params.depositPoints.length + ").");
+    try {
+        if (!nightAcquireAll()) {
+            if (nightAbortReason == "") nightAbort("could not obtain a bed and enough sandstone/sand", false);
+        } else if (inv.count(SANDSTONE) < NIGHT_SANDSTONE) {
+            log.info("Night shelter: crafting missing sandstone (have " + inv.count(SANDSTONE) + ", sand=" + inv.count(SAND) + ").");
+            if (!nightCraftMissingSandstone()) {
+                nightAbort("could not craft the missing sandstone in the 2x2 grid", true);
+            }
+        }
+        if (nightAbortReason == "" && inv.count(SANDSTONE) < NIGHT_SANDSTONE) {
+            nightAbort("only " + inv.count(SANDSTONE) + " sandstone available after acquisition/crafting (need " + NIGHT_SANDSTONE + ")", false);
+        }
+        if (nightAbortReason == "") {
+            if (params.debug) logDebug("Night shelter: materials acquired; ensuring bed in hand.");
+            if (!ensureBedInHand()) nightAbort("could not move a bed to the main hand", false);
+            if (params.debug) logDebug("Night shelter: bed ready in main hand; searching for a site.");
+        }
+        let site = null;
+        if (nightAbortReason == "") {
+            site = findNightBedSite();
+            if (site == null) nightAbort("no suitable 2-block bed site found within 8 blocks", false);
+        }
+        if (nightAbortReason == "" && !nightGoToBedStandSpot(site)) nightAbort("could not reach the bed site", false);
+        if (nightAbortReason == "" && !nightPlaceBed(site)) nightAbort("could not place the bed", false);
+        if (nightAbortReason == "") {
+            nightDirty = true;
+            nightCleaned = false;
+        }
+        if (nightAbortReason == "" && !nightStepOnBed()) nightAbort("could not stand on the placed bed", false);
+        if (nightAbortReason == "") {
+            if (!nightBuildShell()) {
+                nightAbort("could not build the sandstone shelter", false);
+            } else {
+                if (!nightSleepUntilDawn()) nightAbort("could not wait for dawn after building the shelter", false);
+            }
+        }
+        if (nightAbortReason == "") {
+            nightCleanupShelter(true);
+            // If the first pass still could not pick something up, try again before jumping so the
+            // player does not launch while drops are still on the ground.
+            if (nightLeftoverDrops > 0) {
+                try { nightLeftoverDrops = nightFinalDropSweep("before high jump"); } catch (e4) { log.warn("Night cleanup: pre-jump leftover sweep failed: " + e4); }
+            }
+            if (params.dawnHighJump) runDawnHighJump();
+        }
+    } catch (e) {
+        nightAbort("unexpected error: " + e, false);
+    } finally {
+        nightAcquireActive = false;
+        try { if (container.isOpen()) container.close(); } catch (e2) {}
+        try { restoreDawnModules(); } catch (e3) {}
+        if (nightAbortReason != "" && nightDirty && !nightCleaned) {
+            // Abandoned after placing the bed/shell: break the script's own blocks so the player
+            // is not trapped inside, then continue normal collection.
+            try { nightCleanupShelter(false); } catch (e4) { log.warn("Night shelter: cleanup after abort failed: " + e4); }
+        }
+        // Whenever the shelter/bed was removed (normal dawn cleanup or an abandoned build), pick
+        // up any remaining/late drops before returning to normal collection.
+        if (nightCleanupCenter != null) {
+            try { nightFinalDropSweep("post cleanup/high jump"); } catch (eSweep) { log.warn("Night cleanup: final drop sweep failed: " + eSweep); }
+        }
+        if (nightAbortReason != "") {
+            // Always tell the player in chat why the night flow was abandoned; logging alone made a
+            // failed craft/acquisition look like the script had silently stopped. Normal sand
+            // collection resumes right after this message.
+            chat.info("Night shelter: " + nightAbortReason + "; abandoning this night's shelter flow and returning to normal sand collection.");
+            log.warn("Night shelter: abandoned this night's flow (" + nightAbortReason + "); normal sand collection continues.");
+        } else {
+            log.info("Night shelter: completed and dawn cleanup finished; resuming normal sand collection.");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3161,8 +5228,10 @@ function initRun() {
     knownFullContainers = {};
     let tool = ensureShovel("activation");
     setupStep();
+    setupJesus();
 
-    log.info("Desert Sand Collector ready: seed=" + seed + ", desert=" + region.key + " (" + region.cells.length + " cells, " + region.minX + ".." + region.maxX + " / " + region.minZ + ".." + region.maxZ + "), reach=" + reach + ", tool=" + tool.id + " (durability " + tool.durability + "), cache=" + (params.persistCache ? cachePath : "memory") + ", lifetime=" + params.cacheLifetime + ", intervals(mine=" + params.mineInterval + ",pickup=" + params.pickupInterval + ",stage=" + params.stageInterval + ",op=" + params.operationInterval + "), airJump(burst=" + params.airJumpBurstTicks + ",recover=" + params.airJumpRecoverTicks + "), step=" + (stepClimbLimit() >= 1 ? ("on(height " + stepClimbLimit() + ")") : "off"));
+    let storageDesc = params.depositPoints.length + " point(s) [" + storagePointsSummary() + "]";
+    log.info("Desert Sand Collector ready: seed=" + seed + ", desert=" + region.key + " (" + region.cells.length + " cells, " + region.minX + ".." + region.maxX + " / " + region.minZ + ".." + region.maxZ + "), reach=" + reach + ", tool=" + tool.id + " (durability " + tool.durability + "), storage=" + storageDesc + ", cache=" + (params.persistCache ? cachePath : "memory") + ", lifetime=" + params.cacheLifetime + ", intervals(mine=" + params.mineInterval + ",pickup=" + params.pickupInterval + ",stage=" + params.stageInterval + ",op=" + params.operationInterval + "), airJump(burst=" + params.airJumpBurstTicks + ",recover=" + params.airJumpRecoverTicks + "), step=" + (stepClimbLimit() >= 1 ? ("on(height " + stepClimbLimit() + ")") : "off") + ", jesus=" + (modules.active("jesus") ? "on" : "off") + ", nightShelter=" + (params.avoidNight ? "on" : "off"));
 }
 
 function main() {
@@ -3171,6 +5240,29 @@ function main() {
     while (true) {
         // One client call gives underground/pit/rim info for this iteration.
         let info = world.escapeInfo();
+
+        // 0. Night avoidance: when enabled, the night starts in the overworld desert, and the
+        //    player is on the surface, run the shelter flow once for this night. Any abandon
+        //    leaves nightArmed false until daytime so the flow is not retried in the same night.
+        if (params.avoidNight) {
+            let tod = nightDayTime();
+            if (tod < NIGHT_TRIGGER_START) nightArmed = true;
+            if (nightArmed && tod >= NIGHT_TRIGGER_START && tod < NIGHT_TRIGGER_END && !inCaveOrUnderground(info) && !nightInProgress) {
+                let dim = world.dimension;
+                let bio = world.biome(player.blockPos);
+                if (dim == "minecraft:overworld" && bio == "minecraft:desert") {
+                    nightArmed = false;
+                    nightInProgress = true;
+                    try {
+                        runNightShelter();
+                    } finally {
+                        nightInProgress = false;
+                    }
+                    stagePause();
+                    continue;
+                }
+            }
+        }
 
         // 1. Never mine from a cave/underground position: try to climb out first. If Air Jump
         //    cannot land safely (overhang, block-boundary oddity, pathfinding glitch), don't
@@ -3235,4 +5327,6 @@ try {
     main();
 } finally {
     restoreTemporaryNoFall();
+    restoreJesus();
+    restoreDawnModules();
 }

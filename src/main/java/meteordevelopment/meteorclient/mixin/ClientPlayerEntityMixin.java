@@ -17,6 +17,7 @@ import meteordevelopment.meteorclient.systems.modules.movement.Scaffold;
 import meteordevelopment.meteorclient.systems.modules.movement.Sneak;
 import meteordevelopment.meteorclient.systems.modules.movement.Velocity;
 import meteordevelopment.meteorclient.systems.modules.player.Portals;
+import meteordevelopment.meteorclient.utils.ScreenLayering;
 import meteordevelopment.meteorclient.utils.Utils;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
@@ -33,6 +34,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class ClientPlayerEntityMixin extends AbstractClientPlayerEntity {
     public ClientPlayerEntityMixin(ClientWorld world, GameProfile profile) {
         super(world, profile);
+    }
+
+    @Inject(method = "closeScreen", at = @At("HEAD"))
+    private void onCloseScreenHead(CallbackInfo info) {
+        ScreenLayering.beginHandledScreenClose();
+    }
+
+    @Inject(method = "closeScreen", at = @At("TAIL"))
+    private void onCloseScreenTail(CallbackInfo info) {
+        ScreenLayering.endHandledScreenClose();
     }
 
     @Inject(method = "dropSelectedItem", at = @At("HEAD"), cancellable = true)

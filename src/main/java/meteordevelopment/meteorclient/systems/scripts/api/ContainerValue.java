@@ -17,6 +17,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.math.BlockPos;
 
@@ -211,8 +212,18 @@ public final class ContainerValue implements ScriptHostValue {
                 });
             };
             case "take" -> (ScriptNativeFunction) (args, c) -> {
-                if (args.isEmpty()) throw new ScriptRuntimeError("container.take(itemId) expects an item id");
-                return take(wantedId(args.get(0), "container.take"));
+                if (args.isEmpty()) throw new ScriptRuntimeError("container.take(itemId, count?) expects an item id");
+                String id = wantedId(args.get(0), "container.take");
+                if (args.size() <= 1) return take(id);
+                int count = ScriptValues.toInt(args.get(1), "container.take(count)");
+                if (count < 0) return take(id);
+                return takeCount(id, count);
+            };
+            case "swap" -> (ScriptNativeFunction) (args, c) -> {
+                if (args.size() < 2) throw new ScriptRuntimeError("container.swap(containerSlot, inventoryIndex) expects a container slot and a player inventory index");
+                int containerSlot = ScriptValues.toInt(args.get(0), "container.swap(containerSlot)");
+                int inventoryIndex = ScriptValues.toInt(args.get(1), "container.swap(inventoryIndex)");
+                return swap(containerSlot, inventoryIndex);
             };
             case "deposit" -> (ScriptNativeFunction) (args, c) -> {
                 if (args.isEmpty()) throw new ScriptRuntimeError("container.deposit(itemId) expects an item id");
@@ -222,8 +233,154 @@ public final class ContainerValue implements ScriptHostValue {
                 close();
                 return null;
             };
-            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on container (available: kind, pos, entity, size, slots(), get(), find(), count(), freeSlots(), spaceFor(), isFull(), take(), deposit(), close())");
+            default -> throw new ScriptRuntimeError("Unknown member '" + name + "' on container (available: kind, pos, entity, size, slots(), get(), find(), count(), freeSlots(), spaceFor(), isFull(), take(), swap(), deposit(), close())");
         };
+    }
+
+    /** Maps a raw PlayerInventory index (0..40) to its handler slot in the currently open container. */
+    private int playerHandlerSlot(ScreenHandler handler, int rawIndex) {
+        for (int i = 0; i < handler.slots.size(); i++) {
+            Slot slot = handler.slots.get(i);
+            if (slot.inventory instanceof PlayerInventory && slot.getIndex() == rawIndex) return i;
+        }
+        return -1;
+    }
+
+    /** Finds a raw player inventory slot (0..35) that can receive one more item of {@code id}. */
+    private static int findPlayerSlotForOne(ScreenHandler handler, List<Integer> playerSlots, int rawIndexBase, String id) {
+        ClientPlayerEntity p = player();
+        for (int raw = 0; raw <= 35; raw++) {
+            ItemStack st = p.getInventory().getStack(raw);
+            if (st.isEmpty()) {
+                return raw;
+            }
+            if (ScriptValues.itemId(st).equals(id) && st.getCount() < st.getMaxCount()) {
+                return raw;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Moves at most {@code count} items of {@code id} from this container into the player inventory.
+     * Full stacks use QUICK_MOVE; a partially needed stack is picked up and placed item by item with
+     * right-clicks, then the remainder is returned to the container. Returns the number moved.
+     */
+    private long takeCount(String id, int count) {
+        api.runtime().checkCancelled();
+        long moved = 0;
+        int remaining = count;
+        int idle = 0;
+        for (int guard = 0; guard < 64 && remaining > 0 && idle < 2; guard++) {
+            api.runtime().checkCancelled();
+            int[] plan = api.client(() -> {
+                ScreenHandler handler = handler();
+                for (int i = 0; i < containerSlots.size(); i++) {
+                    ItemStack stack = containerStack(handler, i);
+                    if (!stack.isEmpty() && ScriptValues.itemId(stack).equals(id)) {
+                        return new int[]{i, stack.getCount()};
+                    }
+                }
+                return null;
+            });
+            if (plan == null) break;
+
+            int rel = plan[0];
+            int stackCount = plan[1];
+            int beforePlayer = api.client(() -> playerCount(id));
+            final int want = Math.min(remaining, stackCount);
+
+            if (want == stackCount) {
+                api.client(() -> {
+                    ScreenHandler handler = handler();
+                    click(containerSlots.get(rel), 0, SlotActionType.QUICK_MOVE);
+                    return null;
+                });
+                api.runtime().sleepTicks(2);
+            } else {
+                // Partial stack: pick up the whole stack, right-click player slots to place exactly
+                // `want` items, then return the remainder to the same container slot.
+                Integer placed = api.client(() -> {
+                    ScreenHandler handler = handler();
+                    if (!handler.getCursorStack().isEmpty()) return 0;
+                    click(containerSlots.get(rel), 0, SlotActionType.PICKUP);
+                    int done = 0;
+                    for (int k = 0; k < want; k++) {
+                        int raw = findPlayerSlotForOne(handler, playerSlots, 0, id);
+                        if (raw < 0) break;
+                        int hs = playerHandlerSlot(handler, raw);
+                        if (hs < 0) break;
+                        click(hs, 1, SlotActionType.PICKUP); // right click places exactly one item
+                        done++;
+                        if (handler.getCursorStack().isEmpty()) break;
+                    }
+                    if (!handler.getCursorStack().isEmpty()) {
+                        // Return the unused remainder to the container slot.
+                        click(containerSlots.get(rel), 0, SlotActionType.PICKUP);
+                    }
+                    return done;
+                });
+                api.runtime().sleepTicks(2);
+                if (placed == null || placed <= 0) {
+                    idle++;
+                    continue;
+                }
+            }
+
+            int afterPlayer = api.client(() -> playerCount(id));
+            int delta = afterPlayer - beforePlayer;
+            boolean cursorClean = api.client(() -> handler().getCursorStack().isEmpty());
+            if (!cursorClean) {
+                api.client(() -> {
+                    ScreenHandler handler = handler();
+                    if (!handler.getCursorStack().isEmpty()) {
+                        click(containerSlots.get(rel), 0, SlotActionType.PICKUP);
+                    }
+                    return null;
+                });
+                api.runtime().sleepTicks(2);
+            }
+            if (delta > 0) {
+                moved += delta;
+                remaining -= delta;
+                idle = 0;
+            } else {
+                idle++;
+            }
+        }
+        return moved;
+    }
+
+    /**
+     * Swaps a container slot with a player inventory slot (raw 0..35). Works while the container is
+     * open; the player inventory click goes through the container screen handler. Returns true when
+     * the swap was sent and the cursor is empty afterwards.
+     */
+    private Object swap(int containerSlot, int inventoryIndex) {
+        if (inventoryIndex < 0 || inventoryIndex > 35) {
+            throw new ScriptRuntimeError("container.swap: inventory index must be 0..35, got " + inventoryIndex);
+        }
+        api.runtime().checkCancelled();
+        Boolean ok = api.client(() -> {
+            ScreenHandler handler = handler();
+            if (containerSlot < 0 || containerSlot >= containerSlots.size()) {
+                throw new ScriptRuntimeError("Container slot index out of range: " + containerSlot + " (size " + containerSlots.size() + ")");
+            }
+            int hs = playerHandlerSlot(handler, inventoryIndex);
+            if (hs < 0) throw new ScriptRuntimeError("container.swap: could not map player inventory slot " + inventoryIndex);
+            if (!handler.getCursorStack().isEmpty()) throw new ScriptRuntimeError("Cursor is not empty; cannot swap slots");
+            int cs = containerSlots.get(containerSlot);
+            ItemStack containerStack = handler.slots.get(cs).getStack();
+            ItemStack playerStack = handler.slots.get(hs).getStack();
+            if (containerStack.isEmpty() && playerStack.isEmpty()) return false;
+            click(cs, 0, SlotActionType.PICKUP);
+            click(hs, 0, SlotActionType.PICKUP);
+            if (!handler.getCursorStack().isEmpty()) click(cs, 0, SlotActionType.PICKUP);
+            return true;
+        });
+        api.runtime().sleepTicks(2);
+        Boolean clean = api.client(() -> handler().getCursorStack().isEmpty());
+        return Boolean.TRUE.equals(ok) && Boolean.TRUE.equals(clean);
     }
 
     /** Moves all stacks of {@code id} from this container into the player inventory. */

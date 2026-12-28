@@ -245,7 +245,7 @@ public final class ScriptRuntime {
     private void closeContainerScreenIfOpen() {
         try {
             if (mc.player == null || scriptScreens.isEmpty()) return;
-            if (mc.currentScreen instanceof HandledScreen<?>
+            if (meteordevelopment.meteorclient.utils.ScreenLayering.isHandledScreenVisible()
                 && mc.player.currentScreenHandler != null
                 && scriptScreens.contains(mc.player.currentScreenHandler.syncId)) {
                 mc.player.closeHandledScreen();

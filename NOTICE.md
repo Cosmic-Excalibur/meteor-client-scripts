@@ -1,6 +1,6 @@
 # NOTICE
 
-本文件说明 **Meteor Client Scripts**（仓库：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)，项目版本 `v0.2.2-alpha`）的归属、上游来源、修改内容与第三方组件信息。
+本文件说明 **Meteor Client Scripts**（仓库：[Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)，项目版本 `v0.2.3-alpha`）的归属、上游来源、修改内容与第三方组件信息。
 
 ## 1. 项目与版权
 
@@ -29,21 +29,22 @@
 
 本项目在 Meteor Client 0.5.4 源码基础上新增或扩展了以下内容（以仓库当前源码为准）：
 
-- **MCScript 语言实现**（`systems/scripts/lang/`）：词法分析、递归下降语法分析、AST/解释器、作用域与环境、内建函数、宿主值接口、运行时错误与取消机制、参数声明解析；纯 Java 实现，不依赖脚本引擎，不提供 Java 互操作。
-- **脚本管理与运行时**（`systems/scripts/`）：脚本发现/导入/启用/禁用/移除、脚本目录解析与创建缺失目录、`scripts.nbt` 持久化、脚本参数到 Meteor 设置的映射与范围检查、库导入展开与行号映射、独立脚本工作线程、暂停/恢复、脚本模块、Baritone 聊天控制；调试日志门控（`ScriptLog`；脚本 `log.info`/`log.debug` 与宿主任务诊断仅在 `debug=true` 时写入，`log.warn`/`log.error`、启动/停止、错误与少量状态行始终记录）。
-- **宿主 API**（`systems/scripts/api/`）：`world`、`player`（含只读 `player.stepHeight`、`moveTo`/`moveToXZ` 的 `0..30` 速度、`airJumpTo`/`airJumpPickup`、`walkTo`）、`inv`、`container`、`craft`、`modules`、`self`、`params`、`chat`、`log`、`cache`、`os`、`http`、`json`、`items` 及辅助值类型；种子生物群系/沙漠区域查询；批量挖掘（工具约束与每调用最坏情况耐久预算）、Air Jump、直走、拾取飞行等客户端 tick 任务；移动清理、脚本速度覆盖与 Air-Jump 飞行控制、潜行自动管理与服务器 TPS 采样；Step 与 Baritone 步进协同（`Step` 同步 `assumeStep`/`sprintAscends`，`MovementStepMixin` 在可步进 1 格上升时抑制强制跳跃）；后备的速度感知顺序路径跟随器（`BaritoneSpeedFollower`）。
+- **MCScript 语言实现**（`systems/scripts/lang/`）：词法分析、递归下降语法分析、AST/解释器、作用域与环境、内建函数、宿主值接口、运行时错误与取消机制、参数声明解析（含 `group` 参数分组指令、`blockPosList` 坐标列表类型与范围声明）；纯 Java 实现，不依赖脚本引擎，不提供 Java 互操作。
+- **脚本管理与运行时**（`systems/scripts/`）：脚本发现/导入/启用/禁用/移除、脚本目录解析与创建缺失目录、`scripts.nbt` 持久化、脚本参数到 Meteor 设置的映射与范围检查（含参数分组到可折叠设置子分区、展开状态持久化与列表参数控件）、库导入展开与行号映射、独立脚本工作线程、暂停/恢复、脚本模块、Baritone 聊天控制；调试日志门控（`ScriptLog`；脚本 `log.info`/`log.debug` 与宿主任务诊断仅在 `debug=true` 时写入，`log.warn`/`log.error`、启动/停止、错误与少量状态行始终记录）。
+- **宿主 API**（`systems/scripts/api/`）：`world`（含 `walkRoute`、`containersNear`、按 tick 分片的 `surfaceSand` 扫描、`mine`/`mineBatch` 的工具约束与按最坏情况拆分子批、`placeBatch`/`placeBlocks` 批量放置、在脚本工作线程计算并缓存的 `seedBiome`/`isDesert`/`desertRegion`）、`player`（含只读 `stepHeight`、`moveTo`/`moveToXZ` 的 `0..30` 速度、`airJumpTo`/`airJumpPickup`（`maxLift` 0..64、碰撞按需抬升、`stuckTicks`）、`walkTo`、`sleeping`/`sleepTimer`）、`inv`（含 `bestToolFor(block, minDurability)`、`compact`、`dropLeast`）、`container`、`craft`（批处理 `craft.make`、中断重试与腾位）、`modules`、`self`、`params`、`chat`、`log`、`cache`、`os`、`http`、`json`、`items` 及辅助值类型；Air Jump、直走、拾取飞行等客户端 tick 任务；移动清理、脚本速度覆盖与 Air-Jump 飞行控制、潜行自动管理与服务器 TPS 采样；Step 与 Baritone 步进协同（`Step` 同步 `assumeStep`/`sprintAscends`，`MovementStepMixin` 在可步进 1 格上升时抑制强制跳跃）；后备的速度感知顺序路径跟随器（`BaritoneSpeedFollower`）。
+- **耐久语义**：脚本 `minDurability`（默认 1）与宿主 `world.mine`/`world.mineBatch` 的 `toolMinDurability`（默认 1；0 为不检查）均表示工具允许达到的最小剩余耐久；只有剩余耐久大于该值才开新块，`inv.bestToolFor(block, minDurability)` 同样要求剩余耐久大于该值（默认 1）；脚本侧的 `nightPickaxeMinDurability` 是独立的夜间清理选镐阈值（默认 100），不是 `minDurability` 的停点。
 - **traversal（高速移动）子系统**（`systems/traversal/`：`TraversalController`、`TraversalRoute`、`TraversalJump`、`TraversalDebug`）：与 Baritone 规划器协作，在 Meteor Speed（Vanilla 且关闭 `only-on-ground`）或脚本 `speed` 生效时按顺序执行自定义目标路径；支持精确节点/转弯/起跳/落地/终点到达、玩家支撑几何（0.6 宽、支撑范围 `-0.3..+1.3`、严格 AABB 重叠、落点余量 0.8）、跑酷与下落空中转向、破坏/放置/Pillar/Downward 委托、水/PILLAR/滑翔/攀爬/载具让出、击退/传送/偏离/振荡检测与有界重规划；规划器设置（`allowParkour`、`allowParkourAscend`、`maxFallHeightNoWater`）仅在控制期间应用并在退出时恢复；可选遥测（默认关闭，启用时写入本地 JSONL 文件）。
 - **Baritone 集成 Mixin**（`mixin/baritone/`）：在可步进上升时抑制强制跳跃（`MovementStepMixin`）；观察自定义目标请求与规划（`CustomGoalProcessMixin`）、外部取消（`PathingBehaviorMixin`）；在 `PathExecutor` 的 tick 入口按速度来源接入 traversal，并在不适合接管时交给后备跟随器或 Baritone 原生执行（`PathExecutorSpeedMixin`）。
-- **模块借用**（`systems/modules/ModuleBorrow.java` 及相关设置重定向）：在不改变其他模块真实激活状态与设置的前提下，允许脚本临时运行模块逻辑并覆盖设置。
-- **界面扩展**：`Scripts` 标签页与脚本管理页面（含复制脚本包提示）、脚本模块设置页（`What does it do?` 与参数/Bind 等）、独立脚本详情页、多键 Bind 编辑控件（`KeyChord`、`WMultiKeybind`），以及 `Modules > Scripts` 分类；方块/实体选择器名称使用 Minecraft 自带字体（`WVanillaLabel`、`WItemWithLabel` 的 vanilla 字体模式、`WEntityWithLabel`），实体选择器显示真实实体模型图标（`EntityIcons`、`EntityIconRenderer`、`WEntityIcon`；按 32×32 裁剪、不使用刷怪蛋），选择器搜索框使用 Minecraft 字体（`WVanillaTextBox`，含占位符、选区、光标与中文查询），搜索同时匹配当前语言名称与注册表 ID 的 path（`Utils.searchId`，忽略命名空间；`LeftRightListSettingScreen` 及方块/实体选择器接入）；同时包含与脚本运行协同相关的宿主行为调整（例如 AutoEat 在脚本运行时的暂停协同、Freecam 的延迟伤害判定、设置窗口坐标编辑与标签页重载行为等）。
+- **模块借用**（`systems/modules/ModuleBorrow.java` 及相关设置重定向）：在不改变其他模块真实激活状态与设置的前提下，允许脚本临时运行模块逻辑并覆盖设置；脚本停止或取消时由宿主清理本次借用（例如 `jesus`、`high-jump`、`no-fall`、`step`）。
+- **界面扩展**：`Scripts` 标签页与脚本管理页面（含复制脚本包提示）、脚本模块设置页（`What does it do?` 与参数/Bind 等）、独立脚本详情页、多键 Bind 编辑控件（`KeyChord`、`WMultiKeybind`），以及 `Modules > Scripts` 分类；参数分组与可折叠子分区（`Setting.section`、`DefaultSettingsWidgetFactory.groupWithSubsections`、`WSection`、`SettingGroup.sectionExpandedStates`），分组标题居中、各分组共享标签列宽以保持控件对齐；`BlockPosListSetting` 与 `WBlockPosEdit` 列表编辑（X/Y/Z、Click、Set Here、Add、Reset）；分层 Meteor GUI（`ScreenLayering`、`WidgetScreen.backgroundScreen`、`MinecraftClientMixin`/`ClientPlayerEntityMixin`）：Meteor GUI 保持在自动打开的容器/物品栏之上，`Esc` 先关闭顶层 GUI，`E` 打开/关闭背景物品栏，仅 `HandledScreen` 子类参与，并在正常启动期对客户端实例判空；方块/实体选择器名称使用 Minecraft 自带字体（`WVanillaLabel`、`WItemWithLabel` 的 vanilla 字体模式、`WEntityWithLabel`），实体选择器显示真实实体模型图标（`EntityIcons`、`EntityIconRenderer`、`WEntityIcon`；按 32×32 裁剪、不使用刷怪蛋），选择器搜索框使用 Minecraft 字体（`WVanillaTextBox`，含占位符、选区、光标与中文查询），搜索同时匹配当前语言名称与注册表 ID 的 path（`Utils.searchId`，忽略命名空间；`LeftRightListSettingScreen` 及方块/实体选择器接入）；同时包含与脚本运行协同相关的宿主行为调整（例如 AutoEat 在脚本运行时的暂停协同、Freecam 的延迟伤害判定、设置窗口坐标编辑与标签页重载行为等）。
 - **附带脚本与库**（`scripts/`，随仓库与发布脚本包分发，**不打包进 jar**；jar 内无 `assets/meteor-client/scripts/` 或 `.mcs` 资源）：
-  - `desert_sand_collector.mcs`（Desert Sand Collector **3.7**，31 个参数；含高速 traversal 协同、`roamWalkFirst` 复杂路线优先行走、`speed` 0..30、耐久最坏情况子批、记住已满容器、卸货返回与满背包中断续拾、Air-Jump 飞行边界处理）
+  - `desert_sand_collector.mcs`（Desert Sand Collector **3.14**，37 个参数、7 个可折叠分组；含夜间庇护所与黎明高跳、`depositPoints` 存储点列表、Air-Jump 优先游走与高速行走、批量合成/放置、拾取与清理、`minDurability` 停点语义（默认 1；只有剩余耐久大于该值才开新块）以及 `nightPickaxeMinDurability` 独立选镐阈值（默认 100）；默认 `worldSeed="0"` 与 `depositPoints=[]` 为占位值）
   - `loot_collector.mcs`（Loot Collector 1.0）
   - `string_duper_repair.mcs`（String Duper Repair 1.0）
   - `demo_module_borrow.mcs`（Module Borrow Demo 1.0）
   - `libs/common.mcs`（共享辅助库）
   以上脚本与库按 GPL-3.0 发布；公开仓库中的脚本使用占位默认值。
-- **文档与构建标识**：公开文档（`README.md`、`README_CN.md`、`CHANGELOG.md`、`NOTICE.md`、`docs/`）；`build.gradle` 将可发布的 remap 产物命名为 `meteor-client-0.5.4-scripts.jar`（模组 ID 仍为 `meteor-client`，基础版本仍为 `0.5.4`）；发布版本 `v0.2.2-alpha` 为预发布，脚本包附件为 `meteor-client-scripts-v0.2.2-alpha-scripts.zip`。
+- **文档与构建标识**：公开文档（`README.md`、`README_CN.md`、`CHANGELOG.md`、`NOTICE.md`、`docs/`）；`build.gradle` 将可发布的 remap 产物命名为 `meteor-client-0.5.4-scripts.jar`（模组 ID 仍为 `meteor-client`，基础版本仍为 `0.5.4`）；发布版本 `v0.2.3-alpha` 为预发布，脚本包附件为 `meteor-client-scripts-v0.2.3-alpha-scripts.zip`。
 
 对上游文件的修改保留了原始文件头与版权声明；新增文件同样以 GPL-3.0 发布。
 

@@ -2,7 +2,7 @@
 
 **A Minecraft 1.20.1 / Fabric client build based on Meteor Client 0.5.4 with the MCScript scripting system, plus a set of ready-to-use automation scripts.**
 
-**Project version**: `v0.2.2-alpha` · **Author**: Astrageldon114 · **License**: GPL-3.0 · **Repository**: [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)
+**Project version**: `v0.2.3-alpha` · **License**: GPL-3.0 · **Repository**: [Cosmic-Excalibur/meteor-client-scripts](https://github.com/Cosmic-Excalibur/meteor-client-scripts)
 
 > [!WARNING]
 > This is a public alpha prerelease; features, behavior and documentation may change. Validate it in a single-player world or in an environment where automation is allowed, and use it at your own risk.
@@ -22,6 +22,7 @@
   - [2. Configuration](#2-configuration)
   - [3. Start](#3-start)
 - [Using the Scripts Page](#using-the-scripts-page)
+  - [Interface and Parameter Groups](#interface-and-parameter-groups)
 - [Documentation](#documentation)
 - [Security and Compliance](#security-and-compliance)
 - [License and Credits](#license-and-credits)
@@ -36,7 +37,7 @@
 - **A Scripts page** for importing, enabling, disabling, removing and refreshing scripts;
 - **Automation support** for world inspection, block and container interaction, inventory, crafting, movement and Baritone pathing;
 - **High-speed movement** for Baritone routes used by `#goto` and script movement (details in the [User Guide](docs/USER_GUIDE.md));
-- **4 bundled automation scripts and one shared library**, distributed through the release script package and the repository `scripts/` directory.
+- **4 bundled automation scripts and one shared library**, including Desert Sand Collector with night shelter, storage points and a dawn high jump, distributed through the release script package and the repository `scripts/` directory.
 
 Scripts are **automation logic inside the client process**. They do not modify the server and require no server-side plugin or mod. What a script can do, and whether it works reliably, depends on the server's rules, anti-cheat, permissions and world protection; use automation only in a single-player world or on a server where it is allowed.
 
@@ -46,32 +47,32 @@ Scripts are **automation logic inside the client process**. They do not modify t
 
 ## Current Version
 
-`v0.2.2-alpha` is the current public alpha prerelease (released 2026-12-28). This release improves high-speed movement for `#goto` and script movement, updates `desert_sand_collector.mcs`, and updates the scripting APIs and documentation. See [CHANGELOG.md](CHANGELOG.md) for the details.
+`v0.2.3-alpha` is the current public alpha prerelease (released 2026-12-29). It ships **Desert Sand Collector 3.14** with a night shelter and dawn high jump, storage-point lists, Air-Jump-first roaming with high-speed walking, batch crafting and placement, a layered Meteor GUI with collapsible parameter groups, and responsive seed-region and sand-scan processing. See [CHANGELOG.md](CHANGELOG.md) for the details.
 
 | Deliverable | Description |
 |---|---|
 | `meteor-client-0.5.4-scripts.jar` | Built client mod (based on Meteor Client 0.5.4; mod id `meteor-client`) |
-| Script package (`scripts/`) | 4 scripts and `libs/common.mcs` in `meteor-client-scripts-v0.2.2-alpha-scripts.zip`; copy into the script folder, then **Refresh → Import Selected** |
+| Script package (`scripts/`) | 4 scripts and `libs/common.mcs` in `meteor-client-scripts-v0.2.3-alpha-scripts.zip`; copy into the script folder, then **Refresh → Import Selected** |
 | Documentation | This README, [README_CN.md](README_CN.md), [User Guide](docs/USER_GUIDE.md), [Script API](docs/SCRIPT_API.md), [Architecture](docs/ARCHITECTURE.md), [Building](docs/BUILDING.md), [Changelog](CHANGELOG.md) and [Notice](NOTICE.md) |
 
 - Base version: Meteor Client **0.5.4**
 - Game version: Minecraft **1.20.1** (Fabric)
 - Runtime: **Java 17**
-- Release: [GitHub Releases — v0.2.2-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.2-alpha) (prerelease)
+- Release: [GitHub Releases — v0.2.3-alpha](https://github.com/Cosmic-Excalibur/meteor-client-scripts/releases/tag/v0.2.3-alpha) (prerelease)
 
 ---
 
 ## Included Scripts
 
 | File | Purpose | Required configuration |
-|---|---|---|
-| `scripts/desert_sand_collector.mcs` | Automatically collects surface sand in a 1.20.1 desert and stores it in containers | `worldSeed`, `desertY`, `depositPos`, container and durability settings |
+|---|---|---|---|
+| `scripts/desert_sand_collector.mcs` | Automatically collects surface sand in a 1.20.1 desert, deposits it at the nearest storage point, and can build a night shelter and make a dawn high jump | `worldSeed`, `desertY`, `depositPoints`, container and durability settings |
 | `scripts/loot_collector.mcs` | Takes a target item from a chest, or from the nearest chested donkey | `pos1`, `pos2`, `item` |
 | `scripts/string_duper_repair.mcs` | Keeps a falling-edge tripwire string duper repaired | `pos1`, `pos2`, timeout settings |
 | `scripts/demo_module_borrow.mcs` | Example: borrows AutoEat/AutoClicker without changing their real settings | Thresholds and duration as needed |
 | `scripts/libs/common.mcs` | Shared helper library (not a standalone script) | — |
 
-> Coordinates and world seeds in the public scripts are placeholders; set your own values before use. See the [User Guide](docs/USER_GUIDE.md) for detailed usage, parameters and limitations of each script.
+> Coordinates and seeds in the public scripts are placeholders: `worldSeed` defaults to `"0"` and `depositPoints` defaults to an empty list. Set your own world seed, desert height and storage points (or machine coordinates for the other scripts) before use. See the [User Guide](docs/USER_GUIDE.md) for detailed usage, parameters and limitations of each script.
 
 ---
 
@@ -84,7 +85,7 @@ Scripts are **automation logic inside the client process**. They do not modify t
 | Fabric API | **0.84.0+1.20.1** (build value) |
 | Java | **Java 17** |
 | Base client | Meteor Client **0.5.4** (this jar already contains the full client and embedded Baritone; do not install the upstream Meteor jar alongside it) |
-| Scripts | Distributed in the release script package (`meteor-client-scripts-v0.2.2-alpha-scripts.zip`) or the repository `scripts/`; copy them into the script folder, then **Refresh → Import Selected** |
+| Scripts | Distributed in the release script package (`meteor-client-scripts-v0.2.3-alpha-scripts.zip`) or the repository `scripts/`; copy them into the script folder, then **Refresh → Import Selected** |
 | Server | No server plugin/mod required; the server must still permit the actions a script performs |
 | Other | Client-side only; use in a single-player world or on a server where automation is allowed |
 
@@ -99,7 +100,7 @@ Scripts are **automation logic inside the client process**. They do not modify t
    - **Do not keep** the upstream `meteor-client-0.5.4.jar` alongside this jar: both use the mod id `meteor-client` and will conflict.
 3. **Keep the Fabric environment matched**: Minecraft 1.20.1, Fabric Loader and Fabric API matching the versions above; Baritone is embedded in the jar and needs no separate install.
 4. **Start the game**: the client creates the script folder automatically if it does not exist.
-5. **Add the script package**: copy the 4 `.mcs` files and `libs/common.mcs` from `meteor-client-scripts-v0.2.2-alpha-scripts.zip` (or the repository `scripts/`) into the script folder, keeping the `libs/` structure.
+5. **Add the script package**: copy the 4 `.mcs` files and `libs/common.mcs` from `meteor-client-scripts-v0.2.3-alpha-scripts.zip` (or the repository `scripts/`) into the script folder, keeping the `libs/` structure.
 6. **Open the Scripts page**: click **Scripts** in the Meteor menu bar, click **Refresh**, select the scripts and click **Import Selected** to import and enable them.
 
 > Use this only where client automation is allowed. Scripts do not bypass server permissions, land protection or anti-cheat; see [Security and Compliance](#security-and-compliance) for limits and risks.
@@ -134,44 +135,59 @@ The example below runs **Desert Sand Collector** from scratch. All coordinates a
 - The script package is copied into the script folder and **Refresh** has been clicked on the Scripts page.
 - A **1.20.1 Overworld desert** is ready (the script handles Overworld surface sand only, not cave/underground sand).
 - Your inventory has:
-  - an **Efficiency V diamond or netherite shovel** as the main-hand tool;
-  - a **spare** Efficiency V diamond/netherite shovel (recommended, so reaching the durability threshold does not immediately stop the script);
+  - an **Efficiency V diamond or netherite shovel** (in the main hand, hotbar or main inventory; the script picks from the main hand first, then hotbar, then main inventory) with **more than `minDurability` remaining durability**, so it can start at least one block; the default `minDurability` is 1, and a shovel at 1 remaining is not used to start new blocks;
+  - a **spare** Efficiency V diamond/netherite shovel (recommended, so the script can switch when the first shovel reaches the allowed minimum);
   - food (enabling Meteor AutoEat and keeping its **`pause-baritone`** option enabled is recommended);
   - enough free inventory slots, or containers placed in advance.
-- You know your **world seed** (decimal 64-bit integer) and **`desertY`** (use `256` or `316` for 1.20.1; do not use `64`). The client cannot obtain the raw server seed, so you must enter it yourself.
-- Choose a `depositPos` near your storage area and place the containers within `depositRadius`. `containerBlocks` defaults to chests, trapped chests, barrels and all shulker boxes; select hoppers, dispensers and droppers manually if you want to use them.
+- For a night shelter (`avoidNight`, default `false`), also bring **any color bed**, **27 sandstone** (or **108 sand** to craft them in the 2×2 grid; missing materials can also be taken from storage) and a pickaxe. Dawn cleanup uses a pickaxe whose remaining durability is **at least `nightPickaxeMinDurability`** (default 100); if none qualifies, placed sandstone is broken by hand with no drops. `dawnHighJump` is off by default as well; enable it together with `avoidNight` and the shelter flow.
+- You know your **world seed** (decimal 64-bit integer) and **`desertY`** (use `256` or `316` for 1.20.1; do not use `64`). The client cannot obtain the raw server seed, so you must enter it yourself. The default `worldSeed` is `"0"`, a placeholder that will not match a real world.
+- Set **`depositPoints`** to your own storage coordinates (up to 16 points; the nearest point is always used; the list may be empty, but then depositing and storage searches have nowhere to go). Place the containers you want to fill within `depositRadius` of that point. `containerBlocks` defaults to chests, trapped chests, barrels and all shulker boxes; select hoppers, dispensers and droppers manually if you want to use them.
+- **Durability rules**: `minDurability` is the minimum remaining durability the shovel is allowed to reach. Mining stops at exactly `minDurability` and never goes below it; a shovel is only used to start new blocks while its remaining durability is greater than `minDurability` (for example, with `minDurability=2`, a shovel at 3 can mine one block down to 2 and then stops, and a shovel at 2 is not used to start new blocks). With the default `1`, mining stops at 1 and the tool is not allowed to break. `nightPickaxeMinDurability` is a separate selection threshold for the dawn cleanup pickaxe (a pickaxe with at least that remaining durability is used); it is not the `minDurability` stopping point.
 
 ### 2. Configuration
 
 Import `desert_sand_collector.mcs` on the **Scripts** page, then open its settings page or use commands to replace the placeholders. Example:
 
 ```mcfunction
-.settings "script:desert_sand_collector" worldSeed "1234567890"
+.settings "script:desert_sand_collector" worldSeed 1234567890
 .settings "script:desert_sand_collector" desertY 256
-.settings "script:desert_sand_collector" depositPos [0, 64, 0]
-.settings "script:desert_sand_collector" minDurability 100
+.settings "script:desert_sand_collector" depositPoints 1234,64,5678
+.settings "script:desert_sand_collector" minDurability 1
 .settings "script:desert_sand_collector" speed 12
 ```
 
-> The seed and coordinates above are **placeholder examples**. Enter your own world seed and storage position. Parameter names match the script declarations; you can also edit them in the settings page. `worldSeed` is a string and needs quotes, while `depositPos` is a block position. See the [User Guide](docs/USER_GUIDE.md) for parameter meanings, defaults and limits.
+> The seed and coordinates above are **placeholder examples**. Enter your own world seed and storage points. `worldSeed` is a decimal string (enter the digits directly; the default `"0"` is a placeholder); `depositPoints` accepts one or more `x,y,z` points separated by `;` (for example `1234,64,5678;2345,64,6789`), up to 16 points, or you can edit the list with **Add**, **Click** and **Set Here** on the settings page. Parameter names match the script declarations; you can also edit them in the settings page. Parameter edits do not automatically restart a running script; reactivate it to apply start-up settings such as `worldSeed` and `desertY`. See the [User Guide](docs/USER_GUIDE.md) for parameter meanings, defaults and limits.
 
 ### 3. Start
 
 1. Stand in the desert near the sand you want to collect, with shovels in your inventory.
 2. Open **Modules > Scripts** and left-click **Desert Sand Collector**; the script starts immediately.
-3. The script first checks that you are in a desert biome, that the seed-based desert map agrees with the current height, and that a matching Efficiency V shovel is in the inventory. If a check fails, it reports an error in chat and stops.
-4. The script searches for the nearest exposed sand cluster and starts mining. When your inventory fills, it goes to a selected container near `depositPos`. If unpicked sand drops remain near the spot where the inventory filled, it returns there after depositing to continue pickup, then resumes searching. If every selected container is full and your inventory is still full, it stops normally and reports the result.
-5. To pause or stop temporarily, use `#pause` / `#resume` in chat, or `#stop` to stop all running scripts; you can also deactivate the module.
+3. The script first checks that you are in an Overworld desert biome, that the seed-based desert map agrees with the current height, and that a matching Efficiency V shovel with remaining durability greater than `minDurability` can be selected (from the inventory, or from the nearest storage point when `searchShovelAtStorage` is enabled). If a check fails, it reports an error in chat and stops.
+4. The script searches for the nearest exposed sand cluster and starts mining. When your inventory fills, it goes to the nearest configured storage point and fills selected containers within `depositRadius`; full containers are remembered and skipped on later deposits. If unpicked sand drops remain near the spot where the inventory filled, it returns there after depositing to continue pickup, then resumes searching. If every selected container is full and your inventory is still full, it stops normally and reports the result.
+5. If `avoidNight` is enabled, at night in the desert it builds a sandstone shelter, sleeps until dawn (or waits inside if auto-sleep is blocked), cleans up, and optionally performs the dawn high jump; see the [User Guide](docs/USER_GUIDE.md).
+6. To pause or stop temporarily, use `#pause` / `#resume` in chat, or `#stop` to stop all running scripts; you can also deactivate the module.
+
+---
+
+For the full parameter list, defaults, ranges and detailed night-shelter, movement, pickup and performance behavior, see the [User Guide](docs/USER_GUIDE.md).
 
 ---
 
 ## Using the Scripts Page
 
 1. Click **Scripts** in the top bar and confirm that `Folder:` points to your script folder. If **Available** is empty, copy the script package into that folder and click **Refresh**.
-2. Select `desert_sand_collector.mcs` under **Available** and click **Import Selected**; it is enabled immediately and a module is created.
+2. Select `desert_sand_collector.mcs` under **Available** and click **Import Selected**. This imports the script and enables it as an idle module (it does not start running by itself); activate it under **Modules > Scripts**.
 3. On an **Imported** row, **Settings** edits parameters, **Disable** removes the module but keeps the import and settings, and **Remove** removes the import record without deleting the file.
 4. After editing `.mcs` files or `libs/`, click **Refresh** to reload.
 5. In **Modules > Scripts**, left-click toggles running and right-click opens settings.
+
+### Interface and Parameter Groups
+
+- **Layered Meteor GUI**: when a container or the player inventory opens while a Meteor screen is open, the Meteor screen stays on top and the container/inventory is rendered underneath it.
+- **Esc and E**: `Esc` closes the topmost Meteor screen first, leaving the underlying container/inventory open; pressing `Esc` again closes it. In a Meteor screen with no text box focused, `E` opens the player inventory below the screen; pressing `E` again closes that background inventory while keeping the Meteor screen. Layering applies to container/inventory-type screens (chests, furnaces, crafting tables, player inventory and similar); chat, pause, death and other screens keep their normal behavior.
+- **Parameter groups**: the Desert Sand Collector's 37 parameters are organized into 7 collapsible groups in the settings page; click a group header to expand or collapse it. The expanded/collapsed state is saved with the module, and controls stay aligned across groups.
+- **Normal startup**: starting the client normally (without quick-play) is stable and is not affected by the layered GUI.
+- **Responsiveness**: enabling the script does not block the render thread; see the [User Guide](docs/USER_GUIDE.md).
 
 For the full interface description, script language, movement features, bundled scripts, limits and FAQ, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
@@ -190,14 +206,13 @@ For the full interface description, script language, movement features, bundled 
 | [NOTICE.md](NOTICE.md) | Upstream Meteor Client attribution, modifications and third-party components |
 | [LICENSE](LICENSE) | Full GPL-3.0 license text |
 
-
 ---
 
 ## Security and Compliance
 
 - **Client-side only**: this mod does not modify the server and requires no server plugin. Script actions are sent as ordinary client interactions and movement, which the server may still reject.
-- **Follow the rules**: use this only in a single-player world or on a server that **allows client automation**. Automatic sand mining, container access, string-duper repair and similar actions may violate some servers' rules; check your server's policy first and use at your own risk.
-- **Anti-cheat and server differences**: custom movement speed, Air Jump, large Step heights and rapid clicks rely on the server accepting the corresponding actions; strict anti-cheat or custom servers may pull you back, reject actions or kick you. Start with small, conservative settings.
+- **Follow the rules**: use this only in a single-player world or on a server that **allows client automation**. Automatic sand mining, shelter building, container access, string-duper repair and similar actions may violate some servers' rules; check your server's policy first and use at your own risk.
+- **Anti-cheat and server differences**: custom movement speed, Air Jump, High Jump, large Step heights and rapid clicks rely on the server accepting the corresponding actions; strict anti-cheat or custom servers may pull you back, reject actions or kick you. Start with small, conservative settings.
 - **Logs and privacy**: with the default `debug=false`, detailed script progress and host task diagnostics are not written to the client log; with `debug=true`, logs may contain the world seed, coordinates and operation details. Remove server addresses, seeds and coordinates before sharing logs.
 - **Script permissions**: scripts run inside the client process with the same capabilities as the mod. They can run local commands, read and write files and access the network through the provided APIs. **Only run `.mcs` files you trust**; do not import scripts from untrusted sources.
 - **Module borrowing**: borrowing runs the other module's real logic (for example AutoEat eating or AutoClicker clicking) and may produce real in-game actions; use it in a safe environment and disable unwanted side effects through overrides.

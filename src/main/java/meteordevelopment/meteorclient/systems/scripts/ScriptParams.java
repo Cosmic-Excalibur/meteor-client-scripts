@@ -7,6 +7,7 @@ package meteordevelopment.meteorclient.systems.scripts;
 
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.settings.BlockListSetting;
+import meteordevelopment.meteorclient.settings.BlockPosListSetting;
 import meteordevelopment.meteorclient.settings.BlockPosSetting;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -56,6 +57,7 @@ public final class ScriptParams {
         BOOL("bool"),
         STRING("string"),
         BLOCK_POS("blockPos"),
+        BLOCK_POS_LIST("blockPosList"),
         VEC3("vec3"),
         ITEM("item"),
         ITEM_LIST("itemList"),
@@ -90,7 +92,7 @@ public final class ScriptParams {
 
             Type type = Type.fromKeyword(decl.type);
             if (type == null) {
-                throw new IllegalArgumentException(where + ": unknown type '" + decl.type + "' (valid types: int, double, bool, string, blockPos, vec3, item, itemList, blockList, stringList)");
+                throw new IllegalArgumentException(where + ": unknown type '" + decl.type + "' (valid types: int, double, bool, string, blockPos, blockPosList, vec3, item, itemList, blockList, stringList)");
             }
 
             if (decl.hasRange) {
@@ -157,6 +159,7 @@ public final class ScriptParams {
                 List<?> list = asNumberList(v, 3, "blockPos default must be [x, y, z]");
                 yield new BlockPos(intOf(list.get(0)), intOf(list.get(1)), intOf(list.get(2)));
             }
+            case BLOCK_POS_LIST -> blockPosList(v, "blockPosList default must be a list of [x, y, z] integer lists");
             case VEC3 -> {
                 List<?> list = asNumberList(v, 3, "vec3 default must be [x, y, z]");
                 yield new Vector3d(numOf(list.get(0)), numOf(list.get(1)), numOf(list.get(2)));
@@ -187,6 +190,20 @@ public final class ScriptParams {
             if (!(o instanceof Number)) throw new IllegalArgumentException(message);
         }
         return list;
+    }
+
+    private static List<BlockPos> blockPosList(Object v, String message) {
+        if (!(v instanceof List<?> list)) throw new IllegalArgumentException(message);
+        List<BlockPos> result = new ArrayList<>(list.size());
+        for (Object element : list) {
+            if (!(element instanceof List<?> point) || point.size() != 3) throw new IllegalArgumentException(message);
+            try {
+                result.add(new BlockPos(intOf(point.get(0)), intOf(point.get(1)), intOf(point.get(2))));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(message + " (" + e.getMessage() + ")");
+            }
+        }
+        return result;
     }
 
     private static List<String> stringList(Object v, String message) {
@@ -239,7 +256,7 @@ public final class ScriptParams {
                     return "string length " + len + " is out of range " + fmt(decl.rangeMin) + ".." + fmt(decl.rangeMax);
                 }
             }
-            case ITEM_LIST, BLOCK_LIST, STRING_LIST -> {
+            case ITEM_LIST, BLOCK_LIST, STRING_LIST, BLOCK_POS_LIST -> {
                 int size = ((List<?>) value).size();
                 if (size < decl.rangeMin || size > decl.rangeMax) {
                     return "list size " + size + " is out of range " + fmt(decl.rangeMin) + ".." + fmt(decl.rangeMax);
@@ -307,6 +324,18 @@ public final class ScriptParams {
                     yield s;
                 }
                 case BLOCK_POS -> new BlockPosSetting.Builder().name(decl.name).description(description).defaultValue((BlockPos) convertDefault(type, decl)).build();
+                case BLOCK_POS_LIST -> {
+                    @SuppressWarnings("unchecked")
+                    List<BlockPos> def = (List<BlockPos>) convertDefault(type, decl);
+                    AtomicReference<Setting<?>> ref = new AtomicReference<>();
+                    Object[] lastValid = { new ArrayList<>(def) };
+                    boolean[] reverting = { false };
+                    BlockPosListSetting.Builder b = new BlockPosListSetting.Builder().name(decl.name).description(description).defaultValue(new ArrayList<>(def));
+                    if (decl.hasRange) b.onChanged(v -> checkAndRevert(decl, type, v, ref, lastValid, reverting));
+                    BlockPosListSetting s = b.build();
+                    ref.set(s);
+                    yield s;
+                }
                 case VEC3 -> new Vector3dSetting.Builder().name(decl.name).description(description).defaultValue((Vector3d) convertDefault(type, decl)).noSlider().build();
                 case ITEM -> new ItemSetting.Builder().name(decl.name).description(description).defaultValue((Item) convertDefault(type, decl)).build();
                 case ITEM_LIST -> {
@@ -350,6 +379,7 @@ public final class ScriptParams {
             if (setting == null) continue;
 
             setting.module = module;
+            setting.section = decl.group;
             sg.add(setting);
             out.put(decl.name, setting);
         }
@@ -417,6 +447,11 @@ public final class ScriptParams {
         if (setting instanceof StringListSetting) {
             return new ArrayList<>((List<?>) raw);
         }
+        if (setting instanceof BlockPosListSetting) {
+            List<Object> result = new ArrayList<>();
+            for (Object pos : (List<?>) raw) result.add(new PosValue((BlockPos) pos));
+            return result;
+        }
         if (setting instanceof EnumSetting<?>) return String.valueOf(raw);
         return ScriptValues.toStr(raw);
     }
@@ -460,6 +495,12 @@ public final class ScriptParams {
             List<String> strings = new ArrayList<>(list.size());
             for (int i = 0; i < list.size(); i++) strings.add(ScriptValues.toStr(list.get(i)));
             return strings;
+        }
+        if (setting instanceof BlockPosListSetting) {
+            List<Object> list = ScriptValues.toList(value, what);
+            List<BlockPos> positions = new ArrayList<>(list.size());
+            for (int i = 0; i < list.size(); i++) positions.add(ScriptValues.toBlockPos(list.get(i), what + "[" + i + "]"));
+            return positions;
         }
         if (setting instanceof EnumSetting<?> s) {
             if (value instanceof String str) {
@@ -571,7 +612,7 @@ public final class ScriptParams {
             for (Setting<?> setting : group) {
                 Object raw = setting.getRawValue();
                 if (raw == null) continue;
-                if (setting instanceof ItemListSetting || setting instanceof BlockListSetting || setting instanceof StringListSetting) {
+                if (setting instanceof ItemListSetting || setting instanceof BlockListSetting || setting instanceof StringListSetting || setting instanceof BlockPosListSetting) {
                     snapshot.put(setting, new ArrayList<>((List<?>) raw));
                 } else if (setting instanceof Vector3dSetting v) {
                     Vector3d vec = v.getRawValue();
